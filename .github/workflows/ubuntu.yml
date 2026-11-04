@@ -1,25 +1,54 @@
 name: ubuntu
 
-on: [push, pull_request]
+on:
+  push:
+    branches: [master]
+    paths-ignore: ['**.md', 'doc/**']
+  pull_request:
+    paths-ignore: ['**.md', 'doc/**']
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build:
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         compiler:
-        - { name: "GCC 13",   cc: "gcc-13",   cxx: "g++-13",     os: "ubuntu-24.04" }
-        - { name: "GCC 14",   cc: "gcc-14",   cxx: "g++-14",     os: "ubuntu-24.04" }
-        - { name: "GCC 15",   cc: "gcc-15",   cxx: "g++-15",     os: "ubuntu-24.04" }
-        - { name: "Clang 17", cc: "clang-17", cxx: "clang++-17", os: "ubuntu-24.04" }
-        - { name: "Clang 18", cc: "clang-18", cxx: "clang++-18", os: "ubuntu-24.04" }
-        - { name: "Clang 19", cc: "clang-19", cxx: "clang++-19", os: "ubuntu-24.04" }
-        - { name: "Clang 20", cc: "clang-20", cxx: "clang++-20", os: "ubuntu-24.04" }
-        - { name: "Clang 21", cc: "clang-21", cxx: "clang++-21", os: "ubuntu-24.04" }
-        - { name: "Clang 22", cc: "clang-22", cxx: "clang++-22", os: "ubuntu-24.04" }
+        # Representative versions plus semver-specific compiler/STL regressions.
+        - { name: "GCC 9",   cc: "gcc-9",   cxx: "g++-9",   os: "ubuntu-22.04", strict: "c++17" }
+        # Regression coverage for constexpr moves of SSO strings.
+        - { name: "GCC 12", cc: "gcc-12", cxx: "g++-12", os: "ubuntu-24.04", build_types: "Release",
+            glibcxx: "12", check_constexpr: true, debug_ranges: 0, literal: 0 }
+        # Clang advertises operator<=> while libstdc++ 9 has no <compare>.
+        - { name: "Clang 14 + libstdc++ 9", cc: "clang-14", cxx: "clang++-14", os: "ubuntu-22.04", packages: "g++-9",
+            cxxflags: "-nostdinc++ -isystem /usr/include/c++/9 -isystem /usr/include/x86_64-linux-gnu/c++/9 -isystem /usr/include/c++/9/backward",
+            ldflags: "-L/usr/lib/gcc/x86_64-linux-gnu/9", glibcxx: "9" }
+        # GCC 13 and 14 build the _GLIBCXX_DEBUG target: libstdc++ 13 must disable constexpr ranges, 14 keeps them.
+        - { name: "GCC 13",  cc: "gcc-13",  cxx: "g++-13",  os: "ubuntu-24.04",
+            glibcxx: "13", check_constexpr: true, debug_ranges: 0, literal: 0 }
+        - { name: "GCC 14",  cc: "gcc-14",  cxx: "g++-14",  os: "ubuntu-24.04",
+            glibcxx: "14", check_constexpr: true, debug_ranges: 1, literal: 1 }
+        - { name: "GCC 15",  cc: "gcc-15",  cxx: "g++-15",  os: "ubuntu-24.04" }
+        # Newest GCC also runs C++26, which older CMake registers only through the -std fallback.
+        - { name: "GCC 16",  cc: "gcc-16",  cxx: "g++-16",  os: "ubuntu-26.04", strict: "c++17 c++20 c++23 c++26", sanitize: true, cpp26: true }
+        # Constexpr first use with the oldest libstdc++ that Clang can constant-evaluate.
+        - { name: "Clang 18 + libstdc++ 13", cc: "clang-18", cxx: "clang++-18", os: "ubuntu-24.04",
+            cxxflags: "--gcc-install-dir=/usr/lib/gcc/x86_64-linux-gnu/13", ldflags: "--gcc-install-dir=/usr/lib/gcc/x86_64-linux-gnu/13",
+            glibcxx: "13", check_constexpr: true, debug_ranges: 0, literal: 1 }
+        - { name: "Clang 22 + libc++", cc: "clang-22", cxx: "clang++-22", os: "ubuntu-24.04", packages: "libc++-22-dev libc++abi-22-dev",
+            cxxflags: "-stdlib=libc++", ldflags: "-stdlib=libc++", strict: "c++17 c++20 c++23", sanitize: true }
+        - { name: "Clang 23", cc: "clang-23", cxx: "clang++-23", os: "ubuntu-24.04", strict: "c++17 c++20 c++23 c++26", sanitize: true, cpp26: true }
+        # 32-bit size_t.
+        - { name: "GCC 14 -m32", cc: "gcc-14", cxx: "g++-14", os: "ubuntu-24.04", packages: "g++-14-multilib",
+            cxxflags: "-m32", ldflags: "-m32", build_types: "Release" }
 
     name: "${{ matrix.compiler.name }}"
     runs-on: ${{ matrix.compiler.os }}
@@ -27,79 +56,147 @@ jobs:
     env:
       CC: ${{ matrix.compiler.cc }}
       CXX: ${{ matrix.compiler.cxx }}
+      CXXFLAGS: ${{ matrix.compiler.cxxflags }}
+      LDFLAGS: ${{ matrix.compiler.ldflags }}
 
     steps:
-    - uses: actions/checkout@v7
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
 
     - name: Install Clang
       if: ${{ startsWith(matrix.compiler.cc, 'clang') }}
       run: |
-        wget -qO - https://apt.llvm.org/llvm-snapshot.gpg.key | gpg --dearmor | sudo tee /etc/apt/keyrings/llvm-archive-keyring.gpg > /dev/null
-        codename="$(lsb_release -cs)"
-        version="${{ matrix.compiler.cc }}"
-        version="${version#clang-}"
-        echo "deb [signed-by=/etc/apt/keyrings/llvm-archive-keyring.gpg] http://apt.llvm.org/${codename}/ llvm-toolchain-${codename}-${version} main" | sudo tee /etc/apt/sources.list.d/llvm.list
-        sudo apt update
-        sudo apt install -y "${{ matrix.compiler.cc }}"
+        if ! command -v "$CXX" > /dev/null 2>&1 || [ -n "${{ matrix.compiler.packages }}" ]; then
+          wget -qO - https://apt.llvm.org/llvm-snapshot.gpg.key | gpg --dearmor | sudo tee /etc/apt/keyrings/llvm-archive-keyring.gpg > /dev/null
+          codename="$(lsb_release -cs)"
+          version="${{ matrix.compiler.cc }}"
+          version="${version#clang-}"
+          echo "deb [signed-by=/etc/apt/keyrings/llvm-archive-keyring.gpg] https://apt.llvm.org/${codename}/ llvm-toolchain-${codename}-${version} main" | sudo tee /etc/apt/sources.list.d/llvm.list
+          sudo apt-get update
+          sudo apt-get install -y "${{ matrix.compiler.cc }}" ${{ matrix.compiler.packages }}
+        fi
 
     - name: Install GCC
       if: ${{ startsWith(matrix.compiler.cc, 'gcc') }}
       run: |
-        sudo add-apt-repository ppa:ubuntu-toolchain-r/test -y
-        sudo apt update
-        sudo apt install -y "${{ matrix.compiler.cxx }}"
+        if ! command -v "$CXX" > /dev/null 2>&1 || [ -n "${{ matrix.compiler.packages }}" ]; then
+          sudo add-apt-repository ppa:ubuntu-toolchain-r/test -y
+          sudo apt-get update
+          sudo apt-get install -y "${{ matrix.compiler.cxx }}" ${{ matrix.compiler.packages }}
+        fi
 
-    - name: Configure Release
-      run: cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release
-
-    - name: Build Release
-      run: cmake --build build-release --parallel --config Release
-
-    - name: Test Release
-      run: ctest --test-dir build-release --output-on-failure -C Release
-
-    - name: Configure Debug
-      run: cmake -S . -B build-debug -DCMAKE_BUILD_TYPE=Debug
-
-    - name: Build Debug
-      run: cmake --build build-debug --parallel --config Debug
-
-    - name: Test Debug
-      run: ctest --test-dir build-debug --output-on-failure -C Debug
-
-  sanitizers:
-    name: "Clang 20 / ASan + UBSan"
-    runs-on: ubuntu-24.04
-
-    env:
-      CC: clang-20
-      CXX: clang++-20
-      ASAN_OPTIONS: detect_leaks=1
-      UBSAN_OPTIONS: print_stacktrace=1
-
-    steps:
-    - uses: actions/checkout@v7
-
-    - name: Install Clang 20
+    - name: Compiler version
       run: |
-        wget -qO - https://apt.llvm.org/llvm-snapshot.gpg.key | gpg --dearmor | sudo tee /etc/apt/keyrings/llvm-archive-keyring.gpg > /dev/null
-        codename="$(lsb_release -cs)"
-        echo "deb [signed-by=/etc/apt/keyrings/llvm-archive-keyring.gpg] http://apt.llvm.org/${codename}/ llvm-toolchain-${codename}-20 main" | sudo tee /etc/apt/sources.list.d/llvm.list
-        sudo apt update
-        sudo apt install -y clang-20
+        compiler="$("$CXX" --version | head -n 1)"
+        echo "$compiler"
+        echo "::notice title=Compiler::$compiler"
+        echo "**Compiler:** $compiler" >> "$GITHUB_STEP_SUMMARY"
 
-    - name: Configure
-      run: >-
-        cmake -S . -B build-sanitizers
-        -DCMAKE_BUILD_TYPE=Debug
-        -DSEMVER_OPT_BUILD_EXAMPLES=OFF
-        -DSEMVER_OPT_BUILD_TESTS=ON
-        -DSEMVER_OPT_INSTALL=OFF
-        -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
-        -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+    - name: Check pinned libstdc++
+      if: ${{ matrix.compiler.glibcxx }}
+      run: |
+        # Otherwise the job silently tests whatever libstdc++ the runner prefers.
+        printf '#include <string>\n#if _GLIBCXX_RELEASE != %s\n#error wrong libstdc++\n#endif\n' "${{ matrix.compiler.glibcxx }}" \
+          | "$CXX" $CXXFLAGS -x c++ -std=c++17 -fsyntax-only -
 
-    - name: Build
-      run: cmake --build build-sanitizers --parallel
+    - name: Strict warnings
+      if: ${{ matrix.compiler.strict }}
+      run: |
+        # Users compile the header with their own flags, so keep it clean under strict warnings.
+        flags=(-Wall -Wextra -pedantic-errors -Werror -Wconversion -Wsign-conversion -Wold-style-cast -Wundef -Wshadow -Wcast-qual -Wnull-dereference -Wimplicit-fallthrough)
+        case "$CXX" in
+          g++*) flags+=(-Wuseless-cast -Wduplicated-cond -Wlogical-op) ;;
+          *) flags+=(-Wshadow-all -Wextra-semi -Wcomma) ;;
+        esac
+        for std in ${{ matrix.compiler.strict }}; do
+          for src in test/test_standalone.cpp example/basic_example.cpp example/range_example.cpp example/diagnostics_example.cpp; do
+            echo "$CXX -std=$std $src"
+            "$CXX" $CXXFLAGS -fsyntax-only "${flags[@]}" -std="$std" -Iinclude "$src"
+          done
+        done
 
-    - name: Test
-      run: ctest --test-dir build-sanitizers --output-on-failure
+    - name: Check constexpr feature flags
+      if: ${{ matrix.compiler.check_constexpr }}
+      run: |
+        # Assert availability independently of the feature-gated constexpr tests.
+        flags=(-Wall -Wextra -Wundef -pedantic-errors -Werror -fsyntax-only -Iinclude)
+        "$CXX" $CXXFLAGS "${flags[@]}" -std=c++17 test/test_standalone.cpp \
+          -DSEMVER_TEST_EXPECT_CONSTEXPR_CORE=0 -DSEMVER_TEST_EXPECT_CONSTEXPR_OPTIONAL=0 \
+          -DSEMVER_TEST_EXPECT_CONSTEXPR_RANGES=0 -DSEMVER_TEST_EXPECT_CONSTEVAL_LITERAL=0
+        for std in c++20 c++23; do
+          "$CXX" $CXXFLAGS "${flags[@]}" -std="$std" test/test_standalone.cpp \
+            -DSEMVER_TEST_EXPECT_CONSTEXPR_CORE=1 -DSEMVER_TEST_EXPECT_CONSTEXPR_OPTIONAL=1 \
+            -DSEMVER_TEST_EXPECT_CONSTEXPR_RANGES=1 -DSEMVER_TEST_EXPECT_CONSTEVAL_LITERAL=${{ matrix.compiler.literal }}
+          "$CXX" $CXXFLAGS "${flags[@]}" -std="$std" -D_GLIBCXX_DEBUG test/test_standalone.cpp \
+            -DSEMVER_TEST_EXPECT_CONSTEXPR_CORE=1 -DSEMVER_TEST_EXPECT_CONSTEXPR_OPTIONAL=1 \
+            -DSEMVER_TEST_EXPECT_CONSTEXPR_RANGES=${{ matrix.compiler.debug_ranges }} \
+            -DSEMVER_TEST_EXPECT_CONSTEVAL_LITERAL=${{ matrix.compiler.literal }}
+        done
+
+    - name: Build and test
+      run: |
+        for build_type in ${{ matrix.compiler.build_types || 'Release Debug' }}; do
+          echo "::group::$build_type"
+          cmake -S . -B "build-$build_type" -DCMAKE_BUILD_TYPE="$build_type"
+          cmake --build "build-$build_type" --parallel "$(nproc)"
+          ctest --test-dir "build-$build_type" --parallel "$(nproc)" --output-on-failure --no-tests=error
+          echo "::endgroup::"
+        done
+
+    - name: Require C++26 tests
+      if: ${{ matrix.compiler.cpp26 }}
+      run: |
+        # The tests already ran above. Only check that CMake registered them.
+        ctest --test-dir build-Release -N -R "^semver-(constexpr-)?cpp26\.t$" | grep -q "Total Tests: 2"
+
+    - name: Sanitizers (ASan + UBSan)
+      if: ${{ matrix.compiler.sanitize }}
+      env:
+        CXXFLAGS: ${{ matrix.compiler.cxxflags }} -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
+        LDFLAGS: ${{ matrix.compiler.ldflags }} -fsanitize=address,undefined
+        ASAN_OPTIONS: detect_leaks=1:strict_string_checks=1
+        UBSAN_OPTIONS: print_stacktrace=1
+      run: |
+        # Newer runner kernels use more ASLR entropy than older sanitizer runtimes support.
+        sudo sysctl vm.mmap_rnd_bits=28
+        cmake -S . -B build-sanitize -DCMAKE_BUILD_TYPE=Debug -DSEMVER_OPT_BUILD_EXAMPLES=OFF -DSEMVER_OPT_INSTALL=OFF
+        cmake --build build-sanitize --parallel "$(nproc)"
+        ctest --test-dir build-sanitize --parallel "$(nproc)" --output-on-failure --no-tests=error
+
+  npm-check:
+    name: npm compatibility
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      with:
+        node-version: '24'
+        cache: npm
+        cache-dependency-path: tools/npm-check/package-lock.json
+
+    - name: Install pinned node-semver
+      working-directory: tools/npm-check
+      run: npm ci
+
+    - name: Build probe and compare
+      run: |
+        mkdir -p build-npm-check
+        g++ -std=c++17 -O2 -Wall -Wextra -Wundef -pedantic-errors -Werror \
+          -Iinclude tools/npm-check/probe.cpp -o build-npm-check/probe
+        node tools/npm-check/check.cjs --probe build-npm-check/probe --seed 20261027 --out build-npm-check/report.json
+
+    - name: Negative controls
+      run: node tools/npm-check/negative.cjs --probe build-npm-check/probe
+
+    - name: Upload comparison report
+      if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: npm-compatibility
+        path: build-npm-check/report.json
+        if-no-files-found: ignore
+        retention-days: 7

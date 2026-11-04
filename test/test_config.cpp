@@ -6,7 +6,7 @@
 #include <optional>
 #include <string>
 #include <vector>
-#if defined(__has_include) && __has_include(<version>)
+#if __has_include(<version>)
 #include <version>
 #endif
 #undef __cpp_lib_optional

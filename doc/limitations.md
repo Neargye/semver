@@ -2,15 +2,16 @@
 
 ## Component types
 
-- `version<I1, I2, I3>` and `range_set<I1, I2, I3>` require unsigned integer types without `const` or `volatile`; `bool` is not supported.
+- `version<I1, I2, I3>` and `range_set<I1, I2, I3>` require unsigned integer types without `const` or `volatile`. `bool` is not supported.
+- Numbers in version and range text are limited to 64 bits, also with a wider component type. Character types such as `char16_t` compile, as in 1.0.x, but are not a supported component type.
 - The default component type is `std::uint32_t`. Use a wider type when a version or parsed range bound can exceed `UINT32_MAX`.
 - Constructors throw `std::out_of_range` for negative values or values that do not fit.
 - All range bounds must fit the chosen types, including bounds generated from shorthand. For example, `"255"` fails for `range_set<std::uint8_t>` because it needs the upper bound `<256.0.0-0`. Versions tested against a range may use wider types.
-- Bump operations throw `std::overflow_error`; `inc` reports overflow with `std::nullopt`.
+- Bump operations throw `std::overflow_error`, while `inc` reports overflow with `std::nullopt`.
 
 ## Configuration and input size
 
-`SEMVER_MAX_INPUT_LENGTH` limits parser input to `512` bytes by default, including prefixes and surrounding whitespace. Longer input is rejected before parsing.
+`SEMVER_MAX_INPUT_LENGTH` limits parser input to `512` bytes by default, including prefixes and surrounding whitespace. Longer input is rejected before parsing. Define it as a positive integer constant expression. Wrap a compound expression in parentheses, for example `(4 * 1024)`.
 
 Override it directly or through a configuration header:
 
@@ -24,7 +25,7 @@ Override it directly or through a configuration header:
 #define SEMVER_MAX_INPUT_LENGTH 1024
 ```
 
-The configuration must be identical in every translation unit that includes `semver.hpp`.
+Use the same configuration, language standard, standard library mode (including `_GLIBCXX_DEBUG`), and `NDEBUG` setting in every translation unit that includes `semver.hpp`.
 
 Prerelease and build metadata count toward the same input limit.
 
@@ -34,17 +35,22 @@ Supported forms are listed under [Ranges](reference.md#ranges). Range syntax is 
 
 Unsupported forms include:
 
-- empty or ASCII-whitespace-only inputs;
-- empty union branches such as `||`, `>=1 ||`, or `|| >=1`;
-- `==`, commas, and leading-zero numeric components;
-- prefixes such as `v1.2.3` and `~>1.2.3`;
-- hyphen ranges such as `1.2 - 2.3`;
-- build metadata in range boundaries;
-- qualifiers on partial versions such as `1.2-alpha`;
-- wildcard operands for comparators, tilde, or caret;
-- partial operands for `>`, `<=`, `=`, and `!=`.
+- empty or ASCII-whitespace-only inputs
+- empty union branches such as `||`, `>=1 ||`, or `|| >=1`
+- `==`, commas, and leading-zero numeric components
+- prefixes such as `v1.2.3`, `~>1.2.3`, and `~=1.2.3`
+- whitespace inside an operator, such as `> =1.2.3`
+- hyphen ranges such as `1.2 - 2.3`
+- build metadata in range boundaries
+- qualifiers on partial versions such as `1.2-alpha`
+- wildcard operands for comparators, tilde, or caret
+- partial operands for `>`, `<=`, `=`, and `!=`
+
+See [Differences from node-semver](reference.md#differences-from-node-semver) for forms and results that differ from npm.
 
 `min_version` returns the lowest matching version that fits the range's component types, or `std::nullopt` if none does. `intersects` checks whether a common version exists, even outside those types.
+
+`min_version` and `intersects` can be expensive for ranges with many constraints, OR branches, or long prereleases. Keep `SEMVER_MAX_INPUT_LENGTH` modest for untrusted input.
 
 `*`, `x`, and `X` match every release by default and every version with `prerelease_policy::include`. A default-constructed `range_set` contains nothing.
 
@@ -65,6 +71,15 @@ Compile-time use requires C++20 and depends on the compiler and standard library
 - `SEMVER_HAS_CONSTEVAL_LITERAL`: the `"..."_semver` literal.
 
 Runtime use requires only C++17.
+
+Known configurations where a flag is `0` although the language supports the feature:
+
+- Clang with libstdc++ before 13: all compile-time flags.
+- MSVC before 19.30 (Visual Studio 2019): `SEMVER_HAS_CONSTEXPR_OPTIONAL` and `SEMVER_HAS_CONSTEXPR_RANGES`. Core operations stay available.
+- clang-cl with the MSVC standard library: `SEMVER_HAS_CONSTEXPR_OPTIONAL` and `SEMVER_HAS_CONSTEXPR_RANGES`.
+- libstdc++ before 14 with `_GLIBCXX_DEBUG`: `SEMVER_HAS_CONSTEXPR_RANGES`.
+
+GCC 13 to 15 cannot directly compare an `std::optional<version>` with a prerelease, returned by `inc`, `min_version`, or similar calls, inside `static_assert`. Store the result in a local variable within a constant-evaluated lambda first.
 
 ## SemVer precedence
 

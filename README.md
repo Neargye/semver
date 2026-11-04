@@ -24,7 +24,7 @@ int main() {
 ## Features
 
 - SemVer 2.0.0 parsing and validation with configurable input limits.
-- Configurable unsigned component types; `version<>` uses `std::uint32_t`.
+- Configurable unsigned component types (`version<>` uses `std::uint32_t`).
 - Compare versions and match ranges across different component types.
 - Wildcard, partial, comparator, tilde (`~`), and caret (`^`) ranges. Combine constraints with spaces (AND) or `||` (OR).
 - Range matching, intersection checks, and minimum-version queries.
@@ -48,6 +48,7 @@ Copy [`semver.hpp`](include/semver.hpp), or use a package manager:
   ```
 
 More examples are available in [`example/`](example/).
+See [`diagnostics_example.cpp`](example/diagnostics_example.cpp) for error positions and reuse of a parsed range.
 
 ## Compiler compatibility
 

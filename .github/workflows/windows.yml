@@ -1,31 +1,86 @@
 name: windows
 
-on: [push, pull_request]
+on:
+  push:
+    branches: [master]
+    paths-ignore: ['**.md', 'doc/**']
+  pull_request:
+    paths-ignore: ['**.md', 'doc/**']
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build:
+    timeout-minutes: 30
     runs-on: ${{ matrix.config.os }}
+    defaults:
+      run:
+        shell: pwsh
     strategy:
       fail-fast: false
       matrix:
         config:
-        - { os: windows-2022, vs: "Visual Studio 2022" } # https://github.com/actions/runner-images/blob/main/images/windows/Windows2022-Readme.md#visual-studio-enterprise-2022
-        - { os: windows-2025, vs: "Visual Studio 2026" } # https://github.com/actions/runner-images/blob/main/images/windows/Windows2025-VS2026-Readme.md#visual-studio-enterprise-2026
-        platform: [x64, Win32]
-        build_type: [Release, Debug]
+        - { os: windows-2022, compiler: "msvc-2022", toolset: "",      platforms: "x64 Win32", build_types: "Release Debug" } # https://github.com/actions/runner-images/blob/main/images/windows/Windows2022-Readme.md#visual-studio-enterprise-2022
+        - { os: windows-2025, compiler: "msvc-2026", toolset: "",      platforms: "x64 Win32", build_types: "Release Debug" } # https://github.com/actions/runner-images/blob/main/images/windows/Windows2025-VS2026-Readme.md#visual-studio-enterprise-2026
+        # Oldest supported MSVC toolset; it overstates constexpr support.
+        - { os: windows-2022, compiler: "msvc-v142", toolset: "v142",    platforms: "x64 Win32", build_types: "Release" }
+        - { os: windows-2025, compiler: "clang-cl",  toolset: "ClangCL", platforms: "x64 Win32", build_types: "Release" }
+        - { os: windows-11-arm, compiler: "msvc-arm64", toolset: "", platforms: "ARM64", build_types: "Release Debug" }
 
-    name: "${{ matrix.config.vs }} / ${{ matrix.platform }} / ${{ matrix.build_type }}"
+    name: "${{ matrix.config.compiler }} (${{ matrix.config.os }})"
     steps:
-    - uses: actions/checkout@v7
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
 
-    - name: Configure
-      run: cmake -S . -B build -A ${{ matrix.platform }}
+    - name: Build and test
+      run: |
+        $PSNativeCommandUseErrorActionPreference = $true # Stop on the first failing command.
+        $toolset = @()
+        if ("${{ matrix.config.toolset }}") {
+          $toolset = @('-T', "${{ matrix.config.toolset }}")
+        }
+        $failedPlatforms = @()
+        foreach ($platform in "${{ matrix.config.platforms }}" -split ' ') {
+          # Test every architecture even if one fails.
+          try {
+            cmake -S . -B "build-$platform" -A $platform @toolset
+            foreach ($buildType in "${{ matrix.config.build_types }}" -split ' ') {
+              Write-Output "::group::$platform / $buildType"
+              try {
+                cmake --build "build-$platform" --parallel --config $buildType
+                ctest --test-dir "build-$platform" --parallel $env:NUMBER_OF_PROCESSORS --output-on-failure --no-tests=error -C $buildType
+              } finally {
+                Write-Output "::endgroup::"
+              }
+            }
+          } catch {
+            Write-Output "::error::$platform failed: $_"
+            $failedPlatforms += $platform
+          }
+        }
+        if ($failedPlatforms.Count) {
+          throw "Failed platforms: $($failedPlatforms -join ', ')"
+        }
 
-    - name: Build
-      run: cmake --build build --parallel --config ${{ matrix.build_type }}
+    - name: Set up MSVC environment
+      if: ${{ matrix.config.compiler == 'msvc-2026' }}
+      uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+      with:
+        arch: x64
 
-    - name: Test
-      run: ctest --test-dir build --output-on-failure -C ${{ matrix.build_type }}
+    - name: Code analysis
+      if: ${{ matrix.config.compiler == 'msvc-2026' }}
+      run: |
+        $PSNativeCommandUseErrorActionPreference = $true
+        # Setting CMAKE_CXX_FLAGS replaces the default flags, so repeat them.
+        # Analyze our code, not the STL and Windows SDK from INCLUDE.
+        # C6262 flags large doctest cases and C28251 the replaced operator new in test code.
+        cmake -S . -B build-analyze -A x64 "-DCMAKE_CXX_FLAGS=/DWIN32 /D_WINDOWS /GR /EHsc /analyze /external:env:INCLUDE /external:W0 /analyze:external- /wd6262 /wd28251"
+        cmake --build build-analyze --parallel --config Release

@@ -1,0 +1,13 @@
+{
+  "name": "semver-npm-check",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Differential check of semver.hpp ranges against a pinned node-semver",
+  "license": "MIT",
+  "scripts": {
+    "check": "node check.cjs"
+  },
+  "dependencies": {
+    "semver": "7.8.5"
+  }
+}

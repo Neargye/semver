@@ -25,7 +25,7 @@ template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
 class version;
 ```
 
-Component types must be unsigned integers without `const` or `volatile`; `bool` is not supported. They may differ. `version<>` uses `std::uint32_t` for all three.
+Component types must be unsigned integers without `const` or `volatile`. `bool` is not supported. They may differ. `version<>` uses `std::uint32_t` for all three.
 
 ### Construction
 
@@ -39,7 +39,7 @@ template <typename T1, typename T2, typename T3>
 version(T1 major, T2 minor, T3 patch, std::string_view prerelease, std::string_view build = {});
 ```
 
-The default value is `0.1.0`. Integral constructor arguments are checked before conversion. Negative or unrepresentable components throw `std::out_of_range`; invalid prerelease or build identifiers throw `std::invalid_argument`.
+The default value is `0.1.0`. Integral constructor arguments are checked before conversion. Negative or unrepresentable components throw `std::out_of_range`. Invalid prerelease or build identifiers throw `std::invalid_argument`.
 
 Type deduction selects an unsigned type of at least 32 bits for each component, preserving the width of wider arguments:
 
@@ -106,6 +106,12 @@ struct to_chars_result {
 
 A result converts to `true` when `ec == std::errc{}`. Parse errors use `invalid_argument`, `result_out_of_range`, or `value_too_large`.
 
+`ptr` points into the supplied input. On success it points past the consumed text, which may be a prefix for `from_chars`. On failure it does not always identify the first invalid character. Over-limit input reports `value_too_large` at the start.
+
+Parsing preserves the output on failure, including allocation failures. Allocation exceptions propagate to the caller. See [`diagnostics_example.cpp`](../example/diagnostics_example.cpp) for byte offsets and safe handling of empty input.
+
+`satisfies` returns `false` for both invalid syntax and a range that does not match. Parse the range first to distinguish these outcomes and reuse it for multiple versions.
+
 ## Parsing
 
 ### Strict parsing
@@ -130,18 +136,17 @@ bool valid(std::string_view input);
 All parsing respects the component types and `SEMVER_MAX_INPUT_LENGTH`.
 
 - `parse` requires the whole string to be valid.
-- `from_chars` reads the longest SemVer prefix; `ptr` points past it. If no complete version prefix exists, it returns `invalid_argument` with `ptr == first`.
+- `from_chars` reads the longest SemVer prefix, and `ptr` points past it. If no complete version prefix exists, it returns `invalid_argument` with `ptr == first`.
 - `try_parse` returns `std::nullopt` on a parse error.
 - `from_string` throws `std::system_error` on a parse error.
 - `valid` checks whether the whole string is valid and fits the chosen limits.
 
-`parse` and `from_chars` leave `output` unchanged on failure. Parsing may allocate; allocation errors propagate to the caller.
+`parse` and `from_chars` leave `output` unchanged on failure. Parsing may allocate, and allocation exceptions propagate to the caller.
 
 ```cpp
 semver::version<> v;
 const auto result = semver::parse("1.2.3-alpha+build.7", v);
 if (!result) {
-  // result.ptr points at the failing byte.
 }
 ```
 
@@ -177,7 +182,7 @@ bool operator>(const version<...>& lhs, const version<...>& rhs) noexcept;
 bool operator>=(const version<...>& lhs, const version<...>& rhs) noexcept;
 ```
 
-On C++20, `operator<=>` returns `std::weak_ordering`. Versions that differ only in build metadata are equivalent.
+On C++20, when the standard library provides `<compare>`, `operator<=>` returns `std::weak_ordering`. The other comparison operators are always available. Versions that differ only in build metadata are equivalent.
 
 ### Comparison utilities
 
@@ -203,7 +208,7 @@ enum class version_change : std::uint8_t {
 version_change diff(const version<...>& lhs, const version<...>& rhs) noexcept;
 ```
 
-`diff` reports the first differing component, using a `pre*` value when the newer version is a prerelease. It ignores build metadata and returns `none` for equal precedence. Use the same enum with `inc` to request a change.
+`diff` reports the first differing component, using a `pre*` value when the newer version is a prerelease. It ignores build metadata and returns `none` for equal precedence. When only the prerelease differs, it returns `prerelease`, including for `1.0.0-alpha` and `1.0.0`. Use the same enum with `inc` to request a change, but `inc(v, diff(v, w))` does not in general produce `w`.
 
 ## Serialization
 
@@ -219,7 +224,7 @@ std::basic_ostream<char, Traits>& operator<<(std::basic_ostream<char, Traits>& s
 
 `version::to_string()` returns the canonical `MAJOR.MINOR.PATCH[-prerelease][+build]` form.
 
-`operator<<` writes to narrow character streams. Numeric base flags are ignored; width and alignment apply to the whole version.
+`operator<<` writes to narrow character streams. Numeric base flags are ignored. Width and alignment apply to the whole version.
 
 When available, `std::format("{}", value)` accepts standard string format options, including width, fill, alignment, and precision.
 
@@ -227,7 +232,7 @@ When available, `std::format("{}", value)` accepts standard string format option
 
 ## Ranges
 
-This library defines the following range syntax; SemVer 2.0.0 does not define ranges.
+This library defines the following range syntax. SemVer 2.0.0 does not define ranges.
 
 ```cpp
 template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
@@ -244,7 +249,7 @@ template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
 std::optional<range_set<I1, I2, I3>> try_parse_range(std::string_view input);
 ```
 
-Range bounds must fit the `range_set` component types. Versions tested against a range may use different or wider types and are compared without narrowing. A default-constructed `range_set` contains nothing; use `*`, `x`, or `X` to match any release.
+Range bounds must fit the `range_set` component types. Versions tested against a range may use different or wider types and are compared without narrowing. A default-constructed `range_set` contains nothing. Use `*`, `x`, or `X` to match any release.
 
 `parse` leaves `output` unchanged on failure and reports the error code and position in the input. A bound that does not fit returns `std::errc::result_out_of_range`. `try_parse_range` returns `std::nullopt` on a parse error.
 
@@ -265,7 +270,7 @@ The table shows bounds for the default policy. See [Prerelease matching](#prerel
 | `1.2`, `1.2.*`, or `1.2.x` | `>=1.2.0 <1.3.0-0` |
 | `>=1.2` | `>=1.2.0` |
 | `<2` | `<2.0.0-0` |
-| `!=1.2.3` | excludes `1.2.3` by SemVer precedence; does not enable prerelease matching |
+| `!=1.2.3` | excludes `1.2.3` by SemVer precedence without enabling prerelease matching |
 | `~1` | `>=1.0.0 <2.0.0-0` |
 | `~1.2` | `>=1.2.0 <1.3.0-0` |
 | `^1.2` | `>=1.2.0 <2.0.0-0` |
@@ -293,10 +298,10 @@ By default, a prerelease must satisfy all constraints in a branch that explicitl
 
 For example, `>=1.2.3-alpha <2` can match `1.2.3-beta`, but not `1.3.0-beta`.
 
-`prerelease_policy::include` removes this filter; `*`, `x`, and `X` then match every version. Shorthand bounds work as follows:
+`prerelease_policy::include` removes this filter, so `*`, `x`, and `X` match every version. Shorthand bounds work as follows:
 
-- Partial ranges and partial `>=` constraints start at `-0`; for example, `>=1.2` starts at `1.2.0-0`.
-- Partial `<` constraints end at `-0`; `<2` means `<2.0.0-0`.
+- Partial ranges and partial `>=` constraints start at `-0`. For example, `>=1.2` starts at `1.2.0-0`.
+- Partial `<` constraints end at `-0`, so `<2` means `<2.0.0-0`.
 - Caret ranges start at `-0` when components are omitted or the major version is zero.
 - Tilde ranges, complete comparators, and complete caret ranges with a nonzero major keep their release lower bound.
 
@@ -324,6 +329,16 @@ bool intersects(const range_set<...>& lhs, const range_set<...>& rhs, prerelease
 
 `intersects` checks whether two ranges share any version. Their component types may differ, and each range applies its own prerelease filter. The shared version need not fit the stored types: two `range_set<std::uint8_t>` values parsed from `>255.255.255` still intersect.
 
+### Differences from node-semver
+
+The range syntax resembles [node-semver](https://github.com/npm/node-semver), but it is a separate, smaller language. `prerelease_policy::include` corresponds to its `includePrerelease` option. Compared with node-semver 7.8.5:
+
+- This library supports a [smaller range grammar](limitations.md#range-grammar) and adds `!=`. All bounds, including shorthand expansions, must fit the chosen component types.
+- With `prerelease_policy::include`, `^0.2.3` matches `0.2.3-alpha` and `~1.2` does not match `1.2.0-alpha`. node-semver 7.8.5 reverses both cases.
+- OR branches keep their own prerelease rules: `~1.2.3-alpha || *` matches `1.2.3-alpha` by default. node-semver lets `*` absorb the other branches.
+- Release lower bounds are retained: `0 >=0.0.0-alpha` does not match `0.0.0-beta` by default. node-semver drops the `0.0.0` lower bound.
+- `min_version` and `intersects` can differ from node-semver's corresponding queries. See the [comparison tool](../tools/npm-check/README.md#query-differences) for examples.
+
 ## Incrementing
 
 ```cpp
@@ -348,10 +363,12 @@ When `SEMVER_HAS_CONSTEVAL_LITERAL == 1`, the literal is available in `semver::l
 
 ```cpp
 using namespace semver::literals;
-constexpr auto v = "1.2.3-alpha"_semver;
+static_assert([] { return "1.2.3-alpha"_semver.prerelease_tag() == "alpha"; }());
 ```
 
 Invalid literals fail constant evaluation.
+
+Use the literal inside a constant-evaluated expression, as above. Letting the returned version escape that evaluation, even into a `constexpr` variable, is not portable across standard libraries. `SEMVER_HAS_CONSTEVAL_LITERAL` guarantees the illustrated use only. Use `parse` or `from_string` for runtime values.
 
 ## Constants and feature flags
 

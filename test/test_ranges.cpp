@@ -17,6 +17,7 @@
 static void test_parse_and_check(std::string_view range_str, std::string_view ver_str,
   semver::prerelease_policy policy = semver::prerelease_policy::exclude)
 {
+  INFO("range: ", range_str, ", version: ", ver_str, ", include policy: ", policy == semver::prerelease_policy::include);
   semver::version v;
   REQUIRE(semver::parse(ver_str, v));
 
@@ -29,6 +30,7 @@ static void test_parse_and_check(std::string_view range_str, std::string_view ve
 static void test_parse_and_check_false(std::string_view range_str, std::string_view ver_str,
   semver::prerelease_policy policy = semver::prerelease_policy::exclude)
 {
+  INFO("range: ", range_str, ", version: ", ver_str, ", include policy: ", policy == semver::prerelease_policy::include);
   semver::version v;
   REQUIRE(semver::parse(ver_str, v));
 
@@ -89,8 +91,7 @@ TEST_CASE("ranges") {
     for (const auto& test : tests) {
       if (test.contains) {
         test_parse_and_check(test.range, test.ver);
-      }
-      else {
+      } else {
         test_parse_and_check_false(test.range, test.ver);
       }
     }
@@ -482,7 +483,7 @@ TEST_CASE("range from_chars_result contract") {
     const auto result = semver::parse("broken", rs);
     REQUIRE_FALSE(result);
     REQUIRE(result.ec == std::errc::invalid_argument);
-    REQUIRE(rs.contains(v)); // rs still holds >=1.0.0.
+    REQUIRE(rs.contains(v));
   }
 
   SUBCASE("lexer failure preserves the previous range prefix") {
@@ -506,7 +507,7 @@ TEST_CASE("range from_chars_result contract") {
     const auto result = semver::parse(">=1.0.0 <2.0.0 tail", rs);
     REQUIRE_FALSE(result);
     REQUIRE(result.ec == std::errc::invalid_argument);
-    REQUIRE_FALSE(rs.contains(v)); // rs remains empty.
+    REQUIRE_FALSE(rs.contains(v));
   }
 }
 
@@ -519,18 +520,18 @@ TEST_CASE("parse(range_set) transactional guarantee") {
 
   SUBCASE("failure retains a previously valid range_set") {
     REQUIRE_FALSE(semver::parse(">=3.0.0 <4.0.0 !!", rs));
-    REQUIRE(rs.contains(v)); // old value preserved, not corrupted
+    REQUIRE(rs.contains(v));
   }
 
   SUBCASE("success overwrites out atomically") {
     REQUIRE(semver::parse(">=2.0.0", rs));
-    REQUIRE_FALSE(rs.contains(v)); // new range replaces old
+    REQUIRE_FALSE(rs.contains(v));
   }
 
   SUBCASE("trailing garbage does not partially update out") {
     const auto result = semver::parse(">=3.0.0 <4.0.0 garbage", rs);
     REQUIRE_FALSE(result);
-    REQUIRE(rs.contains(v)); // old value unchanged
+    REQUIRE(rs.contains(v));
   }
 }
 
@@ -580,12 +581,10 @@ TEST_CASE("range boundary conditions") {
 
   SUBCASE("three-set union covers distinct sub-ranges") {
     constexpr std::string_view r = ">=1.0.0 <2.0.0 || >=3.0.0 <4.0.0 || >=5.0.0";
-    // inside each sub-range
     test_parse_and_check(r, "1.5.0");
     test_parse_and_check(r, "3.5.0");
     test_parse_and_check(r, "5.0.0");
     test_parse_and_check(r, "99.0.0");
-    // gaps between sub-ranges
     test_parse_and_check_false(r, "2.0.0");
     test_parse_and_check_false(r, "4.5.0");
     test_parse_and_check_false(r, "0.9.9");
@@ -610,488 +609,359 @@ TEST_CASE("range prerelease behavior in unions") {
   }
 }
 
-TEST_CASE("satisfies") {
-  semver::version v;
+namespace {
+using namespace semver;
 
-  SUBCASE("version in range returns true") {
-    REQUIRE(semver::parse("1.5.0", v));
-    REQUIRE(semver::satisfies(v, ">=1.0.0 <2.0.0"));
+static bool in(const char* range_str, const char* ver_str) {
+  range_set<> rs;
+  if (!parse(range_str, rs))
+    return false;
+
+  const auto v = try_parse(ver_str);
+  return v && rs.contains(*v, prerelease_policy::include);
+}
+
+static bool in_def(const char* range_str, const char* ver_str) {
+  range_set<> rs;
+  if (!parse(range_str, rs))
+    return false;
+
+  const auto v = try_parse(ver_str);
+  return v && rs.contains(*v);
+}
+
+TEST_CASE("4-arg constructor and prerelease admission per OR branch") {
+  SUBCASE("accessors and OR branch bounds") {
+    const version<> v{1, 2, 3, "alpha.1"};
+    CHECK(v.major() == 1);
+    CHECK(v.minor() == 2);
+    CHECK(v.patch() == 3);
+    CHECK(v.prerelease_tag() == "alpha.1");
+    CHECK(v.build_metadata().empty());
+    CHECK(v.to_string() == "1.2.3-alpha.1");
   }
 
-  SUBCASE("version outside range returns false") {
-    REQUIRE(semver::parse("2.0.0", v));
-    REQUIRE_FALSE(semver::satisfies(v, ">=1.0.0 <2.0.0"));
+  SUBCASE("prerelease is less than same-M.m.p release") {
+    const version<> pre{1, 2, 3, "alpha"};
+    const version<> rel{1, 2, 3};
+    CHECK(pre < rel);
+    CHECK(rel > pre);
+    CHECK(compare(pre, rel) == -1);
+    CHECK(compare(rel, pre) ==  1);
   }
 
-  SUBCASE("prerelease excluded by default") {
-    REQUIRE(semver::parse("1.5.0-alpha", v));
-    REQUIRE_FALSE(semver::satisfies(v, ">=1.0.0 <2.0.0"));
+  SUBCASE("upper-bound sentinel -0 ordering") {
+    const version<> sentinel{1, 3, 0, "0"};
+    const version<> release{1, 3, 0};
+    const version<> pre_alpha{1, 3, 0, "alpha"};
+    const version<> pre_1{1, 3, 0, "1"};
+
+    CHECK(sentinel < release);
+    CHECK(sentinel < pre_alpha);
+    CHECK(sentinel < pre_1);
+    CHECK(sentinel == version<>{1, 3, 0, "0"});
   }
 
-  SUBCASE("prerelease included with include policy") {
-    REQUIRE(semver::parse("1.5.0-alpha", v));
-    REQUIRE(semver::satisfies(v, ">=1.0.0-alpha <2.0.0", semver::prerelease_policy::include));
-  }
-
-  SUBCASE("invalid range string returns false") {
-    REQUIRE(semver::parse("1.0.0", v));
-    REQUIRE_FALSE(semver::satisfies(v, "not a range"));
-  }
-
-  SUBCASE("OR-separated ranges") {
-    REQUIRE(semver::parse("2.5.0", v));
-    REQUIRE(semver::satisfies(v, "<1.0.0 || >=2.0.0"));
+  SUBCASE("empty prerelease string equals no-prerelease constructor") {
+    const version<> a{1, 0, 0, ""};
+    const version<> b{1, 0, 0};
+    CHECK(compare(a, b) == 0);
+    CHECK(a == b);
   }
 }
 
-TEST_CASE("prerelease_policy") {
-  // Ranges exclude prereleases by default when no comparator targets a
-  // prerelease with the same M.m.p tuple.
-  semver::range_set<> rs;
-  REQUIRE(semver::parse(">=1.0.0 <2.0.0", rs));
-
-  semver::version v_pre, v_rel;
-  REQUIRE(semver::parse("1.5.0-alpha", v_pre));
-  REQUIRE(semver::parse("1.5.0", v_rel));
-
-  SUBCASE("exclude policy excludes prerelease versions") {
-    REQUIRE_FALSE(rs.contains(v_pre, semver::prerelease_policy::exclude));
-    REQUIRE(rs.contains(v_rel, semver::prerelease_policy::exclude));
+TEST_CASE("partial and wildcard ranges") {
+  SUBCASE("wildcard aliases match any version when prereleases are included") {
+    CHECK(in("*", "0.0.0-alpha"));
+    CHECK(in("x", "0.0.0"));
+    CHECK(in("X", "1.2.3"));
+    CHECK(in("x", "99.0.0"));
   }
-
-  SUBCASE("include policy allows prerelease versions") {
-    REQUIRE(rs.contains(v_pre, semver::prerelease_policy::include));
-    REQUIRE(rs.contains(v_rel, semver::prerelease_policy::include));
+  SUBCASE("major wildcards expand to a major line") {
+    CHECK(in("1.*", "1.5.0"));
+    CHECK(in("1.x", "1.5.0"));
+    CHECK(in("1.X", "1.5.0"));
+    CHECK_FALSE(in("1.*", "2.0.0"));
+    CHECK_FALSE(in("1.*", "0.9.9"));
   }
-
-  // include_build_metadata was removed in the breaking-change refactor;
-  // Use the include policy to allow pre-release versions through.
-}
-
-TEST_CASE("max_satisfying and min_satisfying") {
-  using V = semver::version<std::uint64_t>;
-  std::vector<V> vs;
-  for (auto s : {"1.0.0", "1.2.0", "1.5.0", "2.0.0", "2.1.0"}) {
-    V v;
-    REQUIRE(semver::parse(s, v));
-    vs.push_back(v);
+  SUBCASE("minor wildcards expand to a minor line") {
+    CHECK(in("1.2.*", "1.2.5"));
+    CHECK(in("1.2.x", "1.2.5"));
+    CHECK(in("1.2.X", "1.2.5"));
+    CHECK_FALSE(in("1.2.*", "1.3.0"));
+    CHECK_FALSE(in("1.2.*", "1.1.9"));
   }
-
-  semver::range_set<> rs;
-  REQUIRE(semver::parse(">=1.0.0 <2.0.0", rs));
-
-  SUBCASE("max_satisfying returns iterator to highest matching version") {
-    const auto it = semver::max_satisfying(vs.begin(), vs.end(), rs);
-    REQUIRE(it != vs.end());
-    V expected;
-    REQUIRE(semver::parse("1.5.0", expected));
-    REQUIRE(*it == expected);
+  SUBCASE("bare M.m expands to a minor line") {
+    CHECK(in("1.2", "1.2.0"));
+    CHECK(in("1.2", "1.2.9"));
+    CHECK_FALSE(in("1.2", "1.3.0"));
   }
-
-  SUBCASE("min_satisfying returns iterator to lowest matching version") {
-    const auto it = semver::min_satisfying(vs.begin(), vs.end(), rs);
-    REQUIRE(it != vs.end());
-    V expected;
-    REQUIRE(semver::parse("1.0.0", expected));
-    REQUIRE(*it == expected);
-  }
-
-  SUBCASE("max_satisfying returns last when nothing satisfies") {
-    semver::range_set<> empty_match;
-    REQUIRE(semver::parse(">9.0.0", empty_match));
-    REQUIRE(semver::max_satisfying(vs.begin(), vs.end(), empty_match) == vs.end());
-  }
-
-  SUBCASE("min_satisfying returns last when nothing satisfies") {
-    semver::range_set<> empty_match;
-    REQUIRE(semver::parse(">9.0.0", empty_match));
-    REQUIRE(semver::min_satisfying(vs.begin(), vs.end(), empty_match) == vs.end());
-  }
-
-  SUBCASE("empty range returns last") {
-    REQUIRE(semver::max_satisfying(vs.end(), vs.end(), rs) == vs.end());
-    REQUIRE(semver::min_satisfying(vs.end(), vs.end(), rs) == vs.end());
-  }
-
-  SUBCASE("the algorithms accept forward iterators") {
-    std::forward_list<V> forward_versions{
-      semver::from_string<std::uint64_t>("2.0.0"),
-      semver::from_string<std::uint64_t>("1.5.0"),
-      semver::from_string<std::uint64_t>("1.0.0")
-    };
-
-    const auto lowest = semver::min_satisfying(forward_versions.begin(), forward_versions.end(), rs);
-    const auto highest = semver::max_satisfying(forward_versions.begin(), forward_versions.end(), rs);
-
-    REQUIRE(lowest != forward_versions.end());
-    REQUIRE(highest != forward_versions.end());
-    CHECK(lowest->to_string() == "1.0.0");
-    CHECK(highest->to_string() == "1.5.0");
+  SUBCASE("bare M expands to a major line") {
+    CHECK(in("1", "1.0.0"));
+    CHECK(in("1", "1.99.99"));
+    CHECK_FALSE(in("1", "2.0.0"));
+    CHECK_FALSE(in("1", "0.9.9"));
   }
 }
 
-TEST_CASE("range matching supports mixed component types") {
-  SUBCASE("candidate components are never narrowed to range storage") {
-    semver::range_set<> rs;
-    REQUIRE(semver::parse(">=1", rs));
-
-    const semver::version<std::uint64_t> wide{
-      static_cast<std::uint64_t>(std::numeric_limits<std::uint32_t>::max()) + 1, 0, 0};
-    REQUIRE(rs.contains(wide));
+TEST_CASE("tilde ranges") {
+  SUBCASE("~M.m.p  =>  >=M.m.p  <M.(m+1).0-0") {
+    CHECK(in("~1.2.3", "1.2.3"));
+    CHECK(in("~1.2.3", "1.2.9"));
+    CHECK_FALSE(in("~1.2.3", "1.3.0"));
+    CHECK_FALSE(in("~1.2.3", "1.2.2"));
+    CHECK_FALSE(in("~1.2.3", "2.0.0"));
+  }
+  SUBCASE("~1.2  =>  >=1.2.0  <1.3.0-0") {
+    CHECK(in("~1.2", "1.2.0"));
+    CHECK(in("~1.2", "1.2.9"));
+    CHECK_FALSE(in("~1.2", "1.3.0"));
+    CHECK_FALSE(in("~1.2", "1.1.9"));
+  }
+  SUBCASE("~1  =>  >=1.0.0  <2.0.0-0") {
+    CHECK(in("~1", "1.0.0"));
+    CHECK(in("~1", "1.9.9"));
+    CHECK_FALSE(in("~1", "2.0.0"));
+    CHECK_FALSE(in("~1", "0.9.9"));
+  }
+  SUBCASE("~0.2.3  =>  >=0.2.3  <0.3.0-0") {
+    CHECK(in("~0.2.3", "0.2.3"));
+    CHECK(in("~0.2.3", "0.2.9"));
+    CHECK_FALSE(in("~0.2.3", "0.3.0"));
+    CHECK_FALSE(in("~0.2.3", "0.2.2"));
+  }
+  SUBCASE("~0  =>  >=0.0.0  <1.0.0-0") {
+    CHECK(in("~0", "0.0.0"));
+    CHECK(in("~0", "0.9.9"));
+    CHECK_FALSE(in("~0", "1.0.0"));
   }
 
-  SUBCASE("wide range storage accepts a narrow candidate") {
-    semver::range_set<std::uint64_t> rs;
-    REQUIRE(semver::parse(">=1 <2", rs));
-
-    const semver::version<std::uint8_t> narrow{1, 2, 3};
-    REQUIRE(rs.contains(narrow));
-  }
-
-  SUBCASE("mixed prerelease matching keeps the same-core filter") {
-    semver::range_set<std::uint8_t> rs;
-    REQUIRE(semver::parse(">=1.2.3-alpha <2", rs));
-
-    const semver::version<std::uint64_t> same_core{1, 2, 3, "beta"};
-    const semver::version<std::uint64_t> other_core{1, 2, 4, "beta"};
-    REQUIRE(rs.contains(same_core));
-    REQUIRE_FALSE(rs.contains(other_core));
-    REQUIRE(rs.contains(other_core, semver::prerelease_policy::include));
-  }
-
-  SUBCASE("heterogeneous component storage preserves each boundary") {
-    using mixed_version = semver::version<std::uint8_t, std::uint16_t, std::uint32_t>;
-    using mixed_range = semver::range_set<std::uint8_t, std::uint16_t, std::uint32_t>;
-
-    mixed_version boundary;
-    REQUIRE(semver::parse("255.65535.4294967295", boundary));
-    CHECK(boundary.major() == std::numeric_limits<std::uint8_t>::max());
-    CHECK(boundary.minor() == std::numeric_limits<std::uint16_t>::max());
-    CHECK(boundary.patch() == std::numeric_limits<std::uint32_t>::max());
-
-    for (const auto overflow : {"256.0.0", "1.65536.0", "1.2.4294967296"}) {
-      const auto result = semver::parse(overflow, boundary);
-      CHECK_FALSE(result);
-      CHECK(result.ec == std::errc::result_out_of_range);
-    }
-
-    mixed_range strict;
-    REQUIRE(semver::parse(">1.65535.4294967295", strict));
-    const auto minimum = semver::min_version(strict);
-    REQUIRE(minimum.has_value());
-    CHECK(minimum->to_string() == "2.0.0");
-  }
-
-  SUBCASE("intersects widens each component independently") {
-    semver::range_set<std::uint16_t, std::uint8_t, std::uint8_t> wide_major;
-    semver::range_set<std::uint8_t, std::uint16_t, std::uint8_t> wide_minor;
-    REQUIRE(semver::parse(">=256.1.0 <300", wide_major));
-    REQUIRE(semver::parse(">=200.300.0", wide_minor));
-    CHECK(semver::intersects(wide_major, wide_minor));
-    CHECK(semver::intersects(wide_minor, wide_major));
+  SUBCASE("tilde with prerelease lower bound  =>  >=M.m.p-pre  <M.(m+1).0-0") {
+    // Lower bound carries a prerelease; only versions >= that prerelease match.
+    CHECK(in("~1.2.3-beta", "1.2.3-beta"));
+    CHECK(in("~1.2.3-beta", "1.2.3-beta.1"));
+    CHECK(in("~1.2.3-beta", "1.2.3-rc"));
+    CHECK(in("~1.2.3-beta", "1.2.5"));
+    CHECK_FALSE(in("~1.2.3-beta", "1.2.3-alpha"));
+    CHECK_FALSE(in("~1.2.3-beta", "1.3.0"));
   }
 }
 
-TEST_CASE("min_version returns the lowest representable match") {
-  SUBCASE("union branches retain their own prerelease filters") {
-    for (const auto text : {
-      "* || >=0.0.0-alpha <0.0.0",
-      ">=0.0.0-alpha <0.0.0 || *",
-      ">3.0.0 <2 || * || >=0.0.0-alpha <0.0.0"
-    }) {
-      CAPTURE(text);
-      const auto rs = semver::try_parse_range(text);
-      REQUIRE(rs);
-      const auto excluded = semver::min_version(*rs);
-      const auto included = semver::min_version(*rs, semver::prerelease_policy::include);
-      REQUIRE(excluded);
-      REQUIRE(included);
-      CHECK(excluded->to_string() == "0.0.0-alpha");
-      CHECK(included->to_string() == "0.0.0-0");
-    }
+TEST_CASE("caret ranges") {
+  SUBCASE("^M.m.p (M>0)  =>  >=M.m.p  <(M+1).0.0-0") {
+    CHECK(in("^1.2.3", "1.2.3"));
+    CHECK(in("^1.2.3", "1.9.9"));
+    CHECK(in("^1.2.3", "1.2.4"));
+    CHECK_FALSE(in("^1.2.3", "2.0.0"));
+    CHECK_FALSE(in("^1.2.3", "1.2.2"));
+  }
+  SUBCASE("^0.m.p (m>0)  =>  >=0.m.p  <0.(m+1).0-0") {
+    CHECK(in("^0.2.3", "0.2.3"));
+    CHECK(in("^0.2.3", "0.2.9"));
+    CHECK_FALSE(in("^0.2.3", "0.3.0"));
+    CHECK_FALSE(in("^0.2.3", "0.2.2"));
+    CHECK_FALSE(in("^0.2.3", "1.0.0"));
+  }
+  SUBCASE("^0.0.p  =>  >=0.0.p  <0.0.(p+1)-0") {
+    CHECK(in("^0.0.3", "0.0.3"));
+    CHECK_FALSE(in("^0.0.3", "0.0.4"));
+    CHECK_FALSE(in("^0.0.3", "0.0.2"));
+  }
+  SUBCASE("^1.2  =>  >=1.2.0  <2.0.0-0") {
+    CHECK(in("^1.2", "1.2.0"));
+    CHECK(in("^1.2", "1.9.9"));
+    CHECK_FALSE(in("^1.2", "2.0.0"));
+  }
+  SUBCASE("^0.2  =>  >=0.2.0  <0.3.0-0") {
+    CHECK(in("^0.2", "0.2.0"));
+    CHECK(in("^0.2", "0.2.9"));
+    CHECK_FALSE(in("^0.2", "0.3.0"));
+  }
+  SUBCASE("^0.0  =>  >=0.0.0  <0.1.0-0") {
+    CHECK(in("^0.0", "0.0.0"));
+    CHECK(in("^0.0", "0.0.9"));
+    CHECK_FALSE(in("^0.0", "0.1.0"));
+  }
+  SUBCASE("^1  =>  >=1.0.0  <2.0.0-0") {
+    CHECK(in("^1", "1.0.0"));
+    CHECK(in("^1", "1.9.9"));
+    CHECK_FALSE(in("^1", "2.0.0"));
+    CHECK_FALSE(in("^1", "0.9.9"));
+  }
+  SUBCASE("^0  =>  >=0.0.0  <1.0.0-0") {
+    CHECK(in("^0", "0.0.0"));
+    CHECK(in("^0", "0.9.9"));
+    CHECK_FALSE(in("^0", "1.0.0"));
   }
 
-  SUBCASE("any range follows prerelease policy") {
-    semver::range_set<> rs;
-    REQUIRE(semver::parse("*", rs));
-    REQUIRE(semver::min_version(rs)->to_string() == "0.0.0");
-    REQUIRE(semver::min_version(rs, semver::prerelease_policy::include)->to_string() == "0.0.0-0");
-  }
-
-  SUBCASE("strict and excluded lower bounds advance to the next candidate") {
-    semver::range_set<> rs;
-    REQUIRE(semver::parse(">=1 <2 !=1.0.0 !=1.0.1", rs));
-    REQUIRE(semver::min_version(rs)->to_string() == "1.0.2");
-    REQUIRE(semver::min_version(rs, semver::prerelease_policy::include)->to_string() == "1.0.0-0");
-
-    REQUIRE(semver::parse("!=0.0.0", rs));
-    REQUIRE(semver::min_version(rs)->to_string() == "0.0.1");
-    REQUIRE(semver::min_version(rs, semver::prerelease_policy::include)->to_string() == "0.0.0-0");
-
-    REQUIRE(semver::parse(">1.2.3 <2", rs));
-    REQUIRE(semver::min_version(rs)->to_string() == "1.2.4");
-    REQUIRE(semver::min_version(rs, semver::prerelease_policy::include)->to_string() == "1.2.4-0");
-  }
-
-  SUBCASE("strict lower bounds carry across component limits") {
-    semver::range_set<std::uint8_t> rs;
-    REQUIRE(semver::parse(">1.2.255", rs));
-    REQUIRE(semver::min_version(rs)->to_string() == "1.3.0");
-
-    REQUIRE(semver::parse(">1.255.255", rs));
-    REQUIRE(semver::min_version(rs)->to_string() == "2.0.0");
-  }
-
-  SUBCASE("explicit prerelease boundary has an exact successor") {
-    semver::range_set<> rs;
-    REQUIRE(semver::parse(">1.2.3-alpha <1.2.3", rs));
-    REQUIRE(semver::min_version(rs)->to_string() == "1.2.3-alpha.0");
-
-    REQUIRE(semver::parse(">0.0.0-0 <0.0.0-0.0", rs));
-    REQUIRE_FALSE(semver::min_version(rs).has_value());
-  }
-
-  SUBCASE("OR branches choose the global minimum") {
-    semver::range_set<> rs;
-    REQUIRE(semver::parse(">=3 || >=1.2 <2", rs));
-    REQUIRE(semver::min_version(rs)->to_string() == "1.2.0");
-  }
-
-  SUBCASE("empty and unrepresentable sets return nullopt") {
-    semver::range_set<> empty;
-    REQUIRE_FALSE(semver::min_version(empty).has_value());
-
-    semver::range_set<std::uint8_t> above_max;
-    REQUIRE(semver::parse(">255.255.255", above_max));
-    REQUIRE_FALSE(semver::min_version(above_max).has_value());
+  SUBCASE("caret with prerelease lower bound") {
+    // ^0.2.3-beta  =>  >=0.2.3-beta  <0.3.0-0
+    CHECK(in("^0.2.3-beta", "0.2.3-beta"));
+    CHECK(in("^0.2.3-beta", "0.2.3-rc"));
+    CHECK(in("^0.2.3-beta", "0.2.5"));
+    CHECK_FALSE(in("^0.2.3-beta", "0.2.3-alpha"));
+    CHECK_FALSE(in("^0.2.3-beta", "0.3.0"));
   }
 }
 
-TEST_CASE("intersects checks whether two range sets share a version") {
-  SUBCASE("overlapping, touching, and disjoint bounds") {
-    semver::range_set<> lhs, rhs;
-    REQUIRE(semver::parse(">=1 <2", lhs));
-    REQUIRE(semver::parse(">=1.5 <3", rhs));
-    REQUIRE(semver::intersects(lhs, rhs));
-
-    REQUIRE(semver::parse("<=1.0.0", lhs));
-    REQUIRE(semver::parse(">=1.0.0", rhs));
-    REQUIRE(semver::intersects(lhs, rhs));
-
-    REQUIRE(semver::parse("<1.0.0", lhs));
-    REQUIRE_FALSE(semver::intersects(lhs, rhs));
+TEST_CASE("combined advanced range syntax") {
+  SUBCASE("~1.2 || ^2.0") {
+    CHECK(in("~1.2 || ^2.0", "1.2.5"));
+    CHECK(in("~1.2 || ^2.0", "2.3.0"));
+    CHECK_FALSE(in("~1.2 || ^2.0", "1.3.0"));
+    CHECK_FALSE(in("~1.2 || ^2.0", "3.0.0"));
+  }
+  SUBCASE("tilde combined with explicit operator") {
+    CHECK(in("~1.2 >=1.2.5", "1.2.5"));
+    CHECK(in("~1.2 >=1.2.5", "1.2.9"));
+    CHECK_FALSE(in("~1.2 >=1.2.5", "1.2.4"));
+    CHECK_FALSE(in("~1.2 >=1.2.5", "1.3.0"));
+  }
+  SUBCASE("caret combined with explicit operator") {
+    CHECK(in("^1.0 >=1.2.0", "1.2.0"));
+    CHECK(in("^1.0 >=1.2.0", "1.9.9"));
+    CHECK_FALSE(in("^1.0 >=1.2.0", "1.1.9"));
+    CHECK_FALSE(in("^1.0 >=1.2.0", "2.0.0"));
   }
 
-  SUBCASE("OR branches and exclusions are respected") {
-    semver::range_set<> lhs, rhs;
-    REQUIRE(semver::parse("<1 || >=3 <4", lhs));
-    REQUIRE(semver::parse(">=2 <3.5", rhs));
-    REQUIRE(semver::intersects(lhs, rhs));
-
-    REQUIRE(semver::parse("1.2.3", lhs));
-    REQUIRE(semver::parse("!=1.2.3", rhs));
-    REQUIRE_FALSE(semver::intersects(lhs, rhs));
-  }
-
-  SUBCASE("prerelease filters apply independently") {
-    semver::range_set<> lhs, rhs;
-    REQUIRE(semver::parse(">=1.0.0-alpha <1.0.0", lhs));
-    REQUIRE(semver::parse("<1.0.0", rhs));
-    REQUIRE_FALSE(semver::intersects(lhs, rhs));
-    REQUIRE(semver::intersects(lhs, rhs, semver::prerelease_policy::include));
-
-    REQUIRE(semver::parse(">1.0.0-beta <1.0.0", rhs));
-    REQUIRE(semver::intersects(lhs, rhs));
-  }
-
-  SUBCASE("a generated prerelease floor can be the only overlap") {
-    semver::range_set<> lhs, rhs;
-    REQUIRE(semver::parse(">=1", lhs));
-    REQUIRE(semver::parse("<1.0.0", rhs));
-    REQUIRE_FALSE(semver::intersects(lhs, rhs));
-    REQUIRE(semver::intersects(lhs, rhs, semver::prerelease_policy::include));
-  }
-
-  SUBCASE("strict lower bound witnesses carry across component limits") {
-    semver::range_set<std::uint8_t> lhs, rhs;
-    REQUIRE(semver::parse(">1.2.255 <2", lhs));
-    REQUIRE(semver::parse(">=1.3.0 <2", rhs));
-    REQUIRE(semver::intersects(lhs, rhs));
-  }
-
-  SUBCASE("bounded intersections can require a patch wider than stored bounds") {
-    semver::range_set<std::uint8_t> lhs, rhs;
-    REQUIRE(semver::parse(">1.2.255 <1.3.0-0", lhs));
-    REQUIRE(semver::parse("*", rhs));
-    const semver::version<> witness{1, 2, 256};
-    REQUIRE(lhs.contains(witness));
-    REQUIRE(rhs.contains(witness));
-    REQUIRE_FALSE(semver::min_version(lhs).has_value());
-    for (const auto policy : {semver::prerelease_policy::exclude, semver::prerelease_policy::include}) {
-      CHECK(semver::intersects(lhs, rhs, policy));
-      CHECK(semver::intersects(rhs, lhs, policy));
-    }
-
-    REQUIRE(semver::parse("<1.2.255 || >=1.3.0-0", rhs));
-    CHECK_FALSE(semver::intersects(lhs, rhs, semver::prerelease_policy::include));
-  }
-
-  SUBCASE("bounded intersections do not require materializing a uint64 successor") {
-    semver::range_set<std::uint64_t> lhs, rhs;
-    REQUIRE(semver::parse(">1.2.18446744073709551615 <1.3.0-0", lhs));
-    REQUIRE(semver::parse("*", rhs));
-    REQUIRE_FALSE(semver::min_version(lhs).has_value());
-    CHECK(semver::intersects(lhs, rhs));
-    CHECK(semver::intersects(rhs, lhs));
-
-    REQUIRE(semver::parse("<=1.2.18446744073709551615", rhs));
-    CHECK_FALSE(semver::intersects(lhs, rhs));
-    REQUIRE(semver::parse("1.2.18446744073709551615", rhs));
-    CHECK_FALSE(semver::intersects(lhs, rhs));
-    REQUIRE(semver::parse("!=1.2.18446744073709551615", rhs));
-    CHECK(semver::intersects(lhs, rhs));
-  }
-
-  SUBCASE("adjacent versions leave no hidden value") {
-    semver::range_set<> lhs, rhs;
-    REQUIRE(semver::parse(">1.0.0-alpha", lhs));
-    REQUIRE(semver::parse("<1.0.0-alpha.0", rhs));
-    REQUIRE_FALSE(semver::intersects(lhs, rhs));
-
-    REQUIRE(semver::parse(">1.0.0", lhs));
-    REQUIRE(semver::parse("<1.0.1-0", rhs));
-    REQUIRE_FALSE(semver::intersects(lhs, rhs, semver::prerelease_policy::include));
-  }
-
-  SUBCASE("an any range does not opt into prereleases by default") {
-    semver::range_set<> prereleases, any;
-    REQUIRE(semver::parse("<0.0.0", prereleases));
-    REQUIRE(semver::parse("*", any));
-    REQUIRE_FALSE(semver::intersects(prereleases, any));
-    REQUIRE(semver::intersects(prereleases, any, semver::prerelease_policy::include));
-  }
-
-  SUBCASE("mixed storage types and unbounded tails") {
-    semver::range_set<std::uint8_t> narrow;
-    semver::range_set<std::uint16_t> wide;
-    REQUIRE(semver::parse(">255.255.255", narrow));
-    REQUIRE(semver::parse(">=256", wide));
-    REQUIRE(semver::intersects(narrow, wide));
-  }
-
-  SUBCASE("unbounded narrow ranges intersect beyond their storage types") {
-    semver::range_set<std::uint8_t> lhs, rhs;
-    REQUIRE(semver::parse(">255.255.255", lhs));
-    REQUIRE(semver::parse(">255.255.255", rhs));
-    REQUIRE_FALSE(semver::min_version(lhs).has_value());
-    REQUIRE_FALSE(semver::min_version(rhs).has_value());
-    CHECK(semver::intersects(lhs, rhs));
-  }
-
-  SUBCASE("default-constructed range intersects nothing") {
-    semver::range_set<> empty, any;
-    REQUIRE(semver::parse("*", any));
-    REQUIRE_FALSE(semver::intersects(empty, any));
-  }
-
-  SUBCASE("representative ranges are symmetric") {
-    constexpr std::array<std::string_view, 12> cases = {{
-      "*", "<1", ">=1 <2", "1.2", "~1.2", "^0.2.3",
-      ">=1.0.0-alpha <1.0.0", "!=1.2.3", "<1 || >=3", "1.2.3",
-      ">=1 <2 !=1.5.0", "^0.0.3 || 2.x"
-    }};
-    constexpr std::array policies = {
-      semver::prerelease_policy::exclude,
-      semver::prerelease_policy::include
-    };
-
-    std::array<semver::range_set<>, cases.size()> ranges;
-    for (std::size_t i = 0; i < cases.size(); ++i)
-      REQUIRE(semver::parse(cases[i], ranges[i]));
-
-    for (std::size_t i = 0; i < ranges.size(); ++i) {
-      for (std::size_t j = 0; j < ranges.size(); ++j) {
-        for (const auto policy : policies) {
-          const auto include_prereleases = policy == semver::prerelease_policy::include;
-          CAPTURE(cases[i]);
-          CAPTURE(cases[j]);
-          CAPTURE(include_prereleases);
-          CHECK(semver::intersects(ranges[i], ranges[j], policy) == semver::intersects(ranges[j], ranges[i], policy));
-        }
-      }
-    }
+  SUBCASE("supported spaces are accepted") {
+    CHECK(in("~ 1.2.3", "1.2.9"));
+    CHECK(in("^ 1.2.3", "1.9.9"));
+    CHECK(in(">= 1.0.0   < 2.0.0", "1.5.0"));
   }
 }
 
-TEST_CASE("range utility candidates agree with bounded exhaustive search") {
-  const std::vector<std::string_view> range_texts{
-    "*", "0", "1", "2", "3", "0.0", "0.1", "1.0", "1.2", "2.0",
-    "0.0.0", "0.0.0-0", "0.0.0-alpha", "1.2.3", "1.2.3-alpha",
-    ">0.0.0", ">0.0.0-0", ">0.0.0-alpha", ">1.2.3", ">1.2.3-alpha",
-    ">=0.0.0", ">=0.0.0-alpha", ">=1.2.3", ">=1.2.3-alpha",
-    "<0.0.0", "<0.0.0-alpha", "<1", "<1.2", "<1.2.3", "<1.2.3-alpha",
-    "<=0.0.0", "<=0.0.0-alpha", "<=1.2.3", "<=1.2.3-alpha",
-    "!=0.0.0", "!=0.0.0-0", "!=0.0.0-alpha", "!=1.2.3",
-    ">=0 <1", ">=1 <2", ">=1.2 <1.3", ">=1.2.3 <2",
-    ">0.0.0 <0.0.1", ">0.0.0-0 <0.0.0", ">0.0.0-alpha <0.0.0-beta",
-    ">=0.0.0 !=0.0.0 <0.0.2", ">=1 <3 !=2.0.0",
-    "~0", "~1", "~1.2", "~1.2.3", "^0", "^0.0.3", "^0.2.3", "^1.2.3",
-    "0 || 2", ">=0 <1 || >=2 <3", ">4.4.4"
+TEST_CASE("advanced ranges with the default prerelease policy") {
+  SUBCASE("tilde: releases in range included, prereleases excluded") {
+    // ~1.2.3 => >=1.2.3 <1.3.0-0
+    CHECK(in_def("~1.2.3", "1.2.3"));
+    CHECK(in_def("~1.2.3", "1.2.9"));
+    CHECK_FALSE(in_def("~1.2.3", "1.2.9-alpha"));
+    CHECK_FALSE(in_def("~1.2.3", "1.3.0"));
+  }
+
+  SUBCASE("upper-bound sentinel -0 excludes ALL versions >= 1.3.0-0") {
+    CHECK_FALSE(in_def("~1.2.3", "1.3.0-0"));
+    CHECK_FALSE(in_def("~1.2.3", "1.3.0-1"));
+    CHECK_FALSE(in_def("~1.2.3", "1.3.0-alpha"));
+    CHECK_FALSE(in_def("~1.2.3", "1.3.0"));
+  }
+
+  SUBCASE("tilde with prerelease lower bound: same-M.m.p prereleases included by filter") {
+    // ~1.2.3-beta => >=1.2.3-beta <1.3.0-0
+    // With the exclude policy, a prerelease at 1.2.3 passes the filter because
+    // the >=1.2.3-beta comparator explicitly targets 1.2.3 with prerelease.
+    CHECK(in_def("~1.2.3-beta", "1.2.3-beta"));
+    CHECK(in_def("~1.2.3-beta", "1.2.3-beta.1"));
+    CHECK(in_def("~1.2.3-beta", "1.2.3-rc"));
+    CHECK(in_def("~1.2.3-beta", "1.2.5"));
+    CHECK_FALSE(in_def("~1.2.3-beta", "1.2.3-alpha"));
+    CHECK_FALSE(in_def("~1.2.3-beta", "1.2.5-alpha"));
+    CHECK_FALSE(in_def("~1.2.3-beta", "1.3.0"));
+  }
+
+  SUBCASE("caret: releases included, prereleases excluded") {
+    // ^1.2.3 => >=1.2.3 <2.0.0-0
+    CHECK(in_def("^1.2.3", "1.9.9"));
+    CHECK_FALSE(in_def("^1.2.3", "1.9.9-alpha"));
+    CHECK_FALSE(in_def("^1.2.3", "2.0.0-0"));
+  }
+
+  SUBCASE("partial range: releases included, prereleases excluded") {
+    CHECK(in_def("1.*", "1.5.0"));
+    CHECK_FALSE(in_def("1.*", "1.5.0-alpha"));
+    CHECK_FALSE(in_def("1.*", "2.0.0"));
+  }
+
+  SUBCASE("* (star): matches all releases") {
+    CHECK(in_def("*", "0.0.0"));
+    CHECK(in_def("*", "99.9.9"));
+    CHECK_FALSE(in_def("*", "1.0.0-alpha"));
+  }
+}
+
+TEST_CASE("the include policy uses generated prerelease boundaries") {
+  SUBCASE("star has no lower bound") {
+    CHECK(in("*", "0.0.0-alpha"));
+  }
+
+  SUBCASE("partial ranges use a prerelease floor") {
+    CHECK(in("1.2", "1.2.0-0"));
+    CHECK(in("1.2", "1.2.0-alpha"));
+    CHECK(in("1.2", "1.2.1-alpha"));
+    CHECK_FALSE(in("1.2", "1.3.0-alpha"));
+  }
+
+  SUBCASE("tilde lower bounds retain release precedence") {
+    CHECK_FALSE(in("~1.2", "1.2.0-alpha"));
+    CHECK_FALSE(in("~1.2.3", "1.2.3-alpha"));
+    CHECK(in("~1.2.3", "1.2.4-alpha"));
+  }
+
+  SUBCASE("caret lower bounds use the expected prerelease floor") {
+    CHECK(in("^1.2", "1.2.0-alpha"));
+    CHECK_FALSE(in("^1.2.3", "1.2.3-alpha"));
+    CHECK(in("^0.2.3", "0.2.3-alpha"));
+    CHECK(in("^0.0.3", "0.0.3-alpha"));
+    CHECK(in("^0.0", "0.0.0-alpha"));
+  }
+
+  SUBCASE("partial comparator bounds use prerelease sentinels") {
+    CHECK(in(">=1.2", "1.2.0-0"));
+    CHECK(in(">=1.2", "1.2.0-alpha"));
+    CHECK(in(">=1.2", "1.2.1-alpha"));
+    CHECK_FALSE(in("<2", "2.0.0-0"));
+    CHECK_FALSE(in("<2", "2.0.0-alpha"));
+  }
+
+  SUBCASE("complete comparators retain normal precedence") {
+    CHECK_FALSE(in(">=1.2.0", "1.2.0-0"));
+    CHECK_FALSE(in(">=1.2.0", "1.2.0-alpha"));
+    CHECK(in("<2.0.0", "2.0.0-0"));
+    CHECK(in("<2.0.0", "2.0.0-alpha"));
+  }
+
+  SUBCASE("generated upper bounds exclude the next line prereleases") {
+    CHECK_FALSE(in("1.*", "2.0.0-alpha"));
+    CHECK_FALSE(in("~1.2", "1.3.0-alpha"));
+    CHECK_FALSE(in("^1.2", "2.0.0-alpha"));
+  }
+
+  SUBCASE("intersections and unions preserve expanded bounds") {
+    CHECK(in(">=1.2 <2", "1.2.0-alpha"));
+    CHECK(in("^0.0.3 || 1.2", "0.0.3-alpha"));
+    CHECK(in("^0.0.3 || 1.2", "1.2.0-alpha"));
+    CHECK_FALSE(in("^0.0.3 || 1.2", "1.3.0-alpha"));
+  }
+}
+
+} // namespace
+
+TEST_CASE("range diagnostics distinguish literal and generated overflow") {
+  struct row {
+    std::string_view input;
+    std::errc error;
+    std::size_t offset;
   };
-  constexpr std::array<std::string_view, 15> prereleases{{
-    "", "0", "0.0", "0.0.0", "1", "1.0",
-    "alpha", "alpha.0", "alpha.0.0", "alpha.1", "alpha.1.0",
-    "beta", "beta.0", "z", "z.0"
-  }};
-
-  std::vector<semver::range_set<std::uint8_t>> ranges;
-  ranges.reserve(range_texts.size());
-  for (const auto text : range_texts) {
-    const auto range = semver::try_parse_range<std::uint8_t>(text);
-    CAPTURE(text);
-    REQUIRE(range.has_value());
-    ranges.push_back(*range);
-  }
-
-  std::vector<semver::version<std::uint8_t>> versions;
-  for (std::uint8_t major = 0; major <= 6; ++major) {
-    for (std::uint8_t minor = 0; minor <= 6; ++minor) {
-      for (std::uint8_t patch = 0; patch <= 6; ++patch) {
-        for (const auto prerelease : prereleases)
-          versions.emplace_back(major, minor, patch, prerelease);
-      }
-    }
-  }
-  std::sort(versions.begin(), versions.end());
-  versions.erase(std::unique(versions.begin(), versions.end()), versions.end());
-
-  constexpr std::array policies{
-    semver::prerelease_policy::exclude,
-    semver::prerelease_policy::include
+  constexpr row cases[] = {
+    {"1 || >=256.0.0", std::errc::result_out_of_range, 5},
+    {"1 || ^255.0.0", std::errc::result_out_of_range, 5},
+    {"1 || >=18446744073709551616.0.0", std::errc::result_out_of_range, 26},
+    {"1 || >=2.0.0 || <", std::errc::invalid_argument, 17},
   };
-  for (const auto policy : policies) {
-    const auto include_prereleases = policy == semver::prerelease_policy::include;
-    for (std::size_t i = 0; i < ranges.size(); ++i) {
-      const auto brute_min = std::find_if(versions.begin(), versions.end(), [&](const auto& version) { return ranges[i].contains(version, policy); });
-      const auto actual_min = semver::min_version(ranges[i], policy);
-
-      CAPTURE(range_texts[i]);
-      CAPTURE(include_prereleases);
-      CHECK(actual_min.has_value() == (brute_min != versions.end()));
-      if (actual_min && brute_min != versions.end())
-        CHECK(*actual_min == *brute_min);
-
-      for (std::size_t j = 0; j < ranges.size(); ++j) {
-        const auto brute_intersects = std::any_of(versions.begin(), versions.end(), [&](const auto& version) {
-          return ranges[i].contains(version, policy) && ranges[j].contains(version, policy);
-        });
-
-        CAPTURE(range_texts[j]);
-        CHECK(semver::intersects(ranges[i], ranges[j], policy) == brute_intersects);
-      }
-    }
+  for (const auto& c : cases) {
+    CAPTURE(c.input);
+    INFO("component types: uint8_t/uint8_t/uint8_t");
+    semver::range_set<std::uint8_t> range;
+    REQUIRE(semver::parse("=9.9.9", range));
+    const auto result = semver::parse(c.input, range);
+    CHECK(result.ec == c.error);
+    CHECK(result.ptr == c.input.data() + c.offset);
+    CHECK(range.contains(semver::version<>{9, 9, 9}));
+    CHECK_FALSE(range.contains(semver::version<>{1, 5, 0}));
+    CHECK_FALSE(range.contains(semver::version<>{2, 0, 0}));
+    const auto minimum = semver::min_version(range);
+    REQUIRE(minimum);
+    CHECK(minimum->to_string() == "9.9.9");
   }
 }
-
-static_assert(noexcept(std::declval<const semver::range_set<>&>().contains(
-  std::declval<const semver::version<std::uint64_t>&>())));

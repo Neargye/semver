@@ -66,7 +66,7 @@
 #include <utility>
 #include <vector>
 
-#if defined(__has_include) && __has_include(<version>)
+#if __has_include(<version>)
 #  include <version>
 #endif
 
@@ -79,8 +79,12 @@
 #  pragma GCC diagnostic ignored "-Wstringop-overflow"
 #endif
 
-#if defined(__cpp_impl_three_way_comparison) && __cpp_impl_three_way_comparison >= 201907L
+// Clang with libstdc++ 9 or older supports operator<=> but has no <compare>.
+#if defined(__cpp_impl_three_way_comparison) && __cpp_impl_three_way_comparison >= 201907L && __has_include(<compare>)
 #  include <compare>
+#  define SEMVER_THREE_WAY_COMPARISON 1
+#else
+#  define SEMVER_THREE_WAY_COMPARISON 0
 #endif
 
 // Clang requires libstdc++ 13+ for constexpr string.
@@ -92,8 +96,9 @@
 #  define SEMVER_CONSTEXPR_CORE inline
 #endif
 
-// MSVC STL overstates constexpr optional support under Clang.
-#if SEMVER_HAS_CONSTEXPR_CORE && defined(__cpp_lib_optional) && __cpp_lib_optional >= 202106L && !(defined(__clang__) && defined(_MSVC_STL_VERSION))
+// clang-cl: MSVC STL overstates constexpr optional support.
+// MSVC 2019: cannot constant-evaluate assignment and destruction of version in templates.
+#if SEMVER_HAS_CONSTEXPR_CORE && defined(__cpp_lib_optional) && __cpp_lib_optional >= 202106L && !(defined(__clang__) && defined(_MSVC_STL_VERSION)) && !(defined(_MSC_VER) && !defined(__clang__) && _MSC_VER < 1930)
 #  define SEMVER_HAS_CONSTEXPR_OPTIONAL 1
 #  define SEMVER_CONSTEXPR_OPTIONAL constexpr
 #else
@@ -101,7 +106,8 @@
 #  define SEMVER_CONSTEXPR_OPTIONAL inline
 #endif
 
-#if SEMVER_HAS_CONSTEXPR_OPTIONAL && defined(__cpp_lib_constexpr_vector) && __cpp_lib_constexpr_vector >= 201907L
+// libstdc++ < 14 debug mode advertises constexpr vector but cannot evaluate it.
+#if SEMVER_HAS_CONSTEXPR_OPTIONAL && defined(__cpp_lib_constexpr_vector) && __cpp_lib_constexpr_vector >= 201907L && !(defined(__GLIBCXX__) && defined(_GLIBCXX_DEBUG) && (!defined(_GLIBCXX_RELEASE) || _GLIBCXX_RELEASE < 14))
 #  define SEMVER_HAS_CONSTEXPR_RANGES 1
 #  define SEMVER_CONSTEXPR_RANGES constexpr
 #else
@@ -213,7 +219,7 @@ namespace semver {
       return validate_identifiers(tag, true);
     }
 
-    // Leading zeroes are allowed.
+    // Unlike prerelease, leading zeros are allowed.
     constexpr bool validate_build_metadata(std::string_view tag) noexcept {
       return validate_identifiers(tag, false);
     }
@@ -399,19 +405,19 @@ namespace semver {
       return version<I1, I2, I3>{major_, minor_, static_cast<I3>(patch_ + I3{1})};
     }
 
-    // Removes the pre-release tag and preserves build metadata.
+    // Removes the prerelease tag and keeps build metadata.
     [[nodiscard]] SEMVER_CONSTEXPR_CORE version<I1, I2, I3> without_prerelease() const {
       return version<I1, I2, I3>{major_, minor_, patch_, {}, build_metadata_};
     }
 
-    // Removes build metadata and preserves the pre-release tag.
+    // Removes build metadata and keeps the prerelease tag.
     [[nodiscard]] SEMVER_CONSTEXPR_CORE version<I1, I2, I3> without_build_metadata() const {
       return version<I1, I2, I3>{major_, minor_, patch_, prerelease_tag_};
     }
 
-    // Pre-release identifier (e.g. "alpha.1"). Empty if absent.
+    // Prerelease identifiers (e.g. "alpha.1"). Empty if absent.
     [[nodiscard]] SEMVER_CONSTEXPR_CORE std::string_view prerelease_tag() const noexcept { return prerelease_tag_; }
-    // Build metadata (e.g. "build.42"). Empty if absent. Excluded from comparisons and hash (spec §10).
+    // Build metadata (e.g. "build.42"). Empty if absent. Ignored by comparison and hash (spec §10).
     [[nodiscard]] SEMVER_CONSTEXPR_CORE std::string_view build_metadata() const noexcept { return build_metadata_; }
 
     [[nodiscard]] SEMVER_CONSTEXPR_CORE bool is_prerelease()      const noexcept { return !prerelease_tag_.empty(); }
@@ -458,10 +464,10 @@ namespace semver {
     [[nodiscard]] explicit constexpr operator bool() const noexcept { return ec == std::errc{}; }
   };
 
-  // Controls pre-release filtering in range matching.
+  // Controls prerelease filtering in range matching.
   enum class prerelease_policy : std::uint8_t {
-    exclude, // pre-release only matches if a comparator explicitly targets the same M.m.p pre-release
-    include  // disables the default pre-release filter
+    exclude, // a prerelease matches only a comparator with a prerelease on the same M.m.p
+    include  // disables the prerelease filter
   };
 
   // Returned by diff() and accepted by inc(); describes a version change.
@@ -470,10 +476,10 @@ namespace semver {
     major,
     minor,
     patch,
-    premajor,    // major differs, newer version has pre-release tag
-    preminor,    // minor differs, newer version has pre-release tag
-    prepatch,    // patch differs, newer version has pre-release tag
-    prerelease   // same major.minor.patch, only pre-release tag differs
+    premajor,    // major differs, newer version is a prerelease
+    preminor,    // minor differs, newer version is a prerelease
+    prepatch,    // patch differs, newer version is a prerelease
+    prerelease   // same major.minor.patch, only the prerelease differs
   };
 
 namespace detail {
@@ -591,6 +597,17 @@ constexpr bool is_space(char c) noexcept {
 }
 
 constexpr std::string_view next_identifier(std::string_view& tag) noexcept {
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12 && __GNUC__ < 16
+  // GCC 12 to 15 cannot evaluate find on the tag of a temporary version in a constant expression.
+  if (__builtin_is_constant_evaluated()) {
+    std::size_t end = 0;
+    while (end < tag.size() && tag[end] != '.')
+      ++end;
+    const auto id = tag.substr(0, end);
+    tag.remove_prefix(end == tag.size() ? end : end + 1);
+    return id;
+  }
+#endif
   const auto dot = tag.find('.');
   const auto id = tag.substr(0, dot);
   tag.remove_prefix(dot == std::string_view::npos ? tag.size() : dot + 1);
@@ -624,7 +641,7 @@ SEMVER_CONSTEXPR_CORE int compare_prerelease_tags(std::string_view lhs, std::str
   return lhs.empty() ? -1 : 1;
 }
 
-// Optional components used for range expansion; nullopt means omitted or '*'.
+// Range operand. nullopt marks an omitted or wildcard component.
 struct partial_version {
   std::optional<std::uint64_t> major, minor, patch;
   std::string prerelease; // empty if absent
@@ -636,6 +653,41 @@ struct partial_version {
 };
 
 class version_parser {
+  // Defined before its callers: Clang cannot constant-evaluate a function template defined after its first use.
+  template <typename Int>
+  SEMVER_CONSTEXPR_CORE from_chars_result parse_number(Int& out) {
+    if (!stream.has() || !is_digit(stream.peek()))
+      return failure(stream.ptr());
+
+    auto last_digit_pos = stream.position();
+    const auto first_digit = static_cast<std::uint8_t>(stream.advance() - '0');
+    std::uint64_t result = first_digit;
+
+    if (first_digit == 0) {
+      if (stream.has() && is_digit(stream.peek()))
+        return failure(stream.ptr()); // leading zero in numeric version component
+
+      out = static_cast<Int>(0);
+      return success(stream.ptr());
+    }
+
+    while (stream.has() && is_digit(stream.peek())) {
+      last_digit_pos = stream.position();
+      const auto d = static_cast<std::uint8_t>(stream.advance() - '0');
+      if (result > ((std::numeric_limits<std::uint64_t>::max)() - d) / 10)
+        return failure(stream.ptr_at(last_digit_pos), std::errc::result_out_of_range);
+
+      result = result * 10 + d;
+    }
+
+    if (detail::number_in_range<Int>(result)) {
+      out = static_cast<Int>(result);
+      return success(stream.ptr());
+    }
+
+    return failure(stream.ptr_at(last_digit_pos), std::errc::result_out_of_range);
+  }
+
 public:
   explicit SEMVER_CONSTEXPR_CORE version_parser(cursor& input) noexcept : stream{input} {}
 
@@ -725,40 +777,6 @@ private:
     return stream.consume('*') || stream.consume('x') || stream.consume('X');
   }
 
-  template <typename Int>
-  SEMVER_CONSTEXPR_CORE from_chars_result parse_number(Int& out) {
-    if (!stream.has() || !is_digit(stream.peek()))
-      return failure(stream.ptr());
-
-    auto last_digit_pos = stream.position();
-    const auto first_digit = static_cast<std::uint8_t>(stream.advance() - '0');
-    std::uint64_t result = first_digit;
-
-    if (first_digit == 0) {
-      if (stream.has() && is_digit(stream.peek()))
-        return failure(stream.ptr()); // leading zero in numeric version component
-
-      out = static_cast<Int>(0);
-      return success(stream.ptr());
-    }
-
-    while (stream.has() && is_digit(stream.peek())) {
-      last_digit_pos = stream.position();
-      const auto d = static_cast<std::uint8_t>(stream.advance() - '0');
-      if (result > ((std::numeric_limits<std::uint64_t>::max)() - d) / 10)
-        return failure(stream.ptr_at(last_digit_pos), std::errc::result_out_of_range);
-
-      result = result * 10 + d;
-    }
-
-    if (detail::number_in_range<Int>(result)) {
-      out = static_cast<Int>(result);
-      return success(stream.ptr());
-    }
-
-    return failure(stream.ptr_at(last_digit_pos), std::errc::result_out_of_range);
-  }
-
   SEMVER_CONSTEXPR_CORE from_chars_result parse_tag(std::string& out, bool check_leading_zeros) {
     do {
       if (!out.empty())
@@ -818,7 +836,7 @@ SEMVER_CONSTEXPR_CORE int compare_parsed(const version<L1, L2, L3>& lhs, const v
   return core != 0 ? core : compare_prerelease(lhs, rhs);
 }
 
-// Shared transactional full-input parse for versions and range sets.
+// Full-input parse. out is unchanged on failure.
 template <typename Parser, typename Output>
 [[nodiscard]] SEMVER_CONSTEXPR_CORE from_chars_result parse_full(std::string_view str, Output& out) {
   if (str.size() > SEMVER_MAX_INPUT_LENGTH)
@@ -833,7 +851,9 @@ template <typename Parser, typename Output>
   if (!input.at_end())
     return failure(input.ptr());
 
-  out = std::move(tmp);
+  // swap, not assignment: MSVC 2019 cannot constant-evaluate assignment here.
+  using std::swap;
+  swap(out, tmp);
   return success(input.ptr());
 }
 
@@ -845,7 +865,7 @@ template <typename L1, typename L2, typename L3, typename R1, typename R2, typen
   return detail::compare_parsed(lhs, rhs) == 0;
 }
 
-#if defined(__cpp_impl_three_way_comparison) && __cpp_impl_three_way_comparison >= 201907L
+#if SEMVER_THREE_WAY_COMPARISON
 template <typename L1, typename L2, typename L3, typename R1, typename R2, typename R3>
 [[nodiscard]] SEMVER_CONSTEXPR_CORE std::weak_ordering operator<=>(const version<L1, L2, L3>& lhs, const version<R1, R2, R3>& rhs) noexcept {
   return detail::compare_parsed(lhs, rhs) <=> 0;
@@ -877,13 +897,13 @@ template <typename L1, typename L2, typename L3, typename R1, typename R2, typen
 }
 #endif
 
-// Strict full-string parse; leaves output unchanged on failure.
+// Strict full-input parse. output is unchanged on failure.
 template <typename I1, typename I2, typename I3>
 [[nodiscard]] SEMVER_CONSTEXPR_CORE from_chars_result parse(std::string_view str, version<I1, I2, I3>& output) {
   return detail::parse_full<detail::version_parser>(str, output);
 }
 
-// Like std::from_chars, parses as far as possible without requiring full input consumption.
+// Parses the longest valid prefix, like std::from_chars.
 template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
 [[nodiscard]] SEMVER_CONSTEXPR_CORE from_chars_result from_chars(const char* first, const char* last, version<I1, I2, I3>& v) {
   if (!first || !last || last < first)
@@ -904,7 +924,7 @@ template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
       version<I1, I2, I3> prefix;
       const auto prefix_result = parse(prefix_str, prefix);
       if (prefix_result) {
-        v = std::move(prefix);
+        swap(v, prefix);
         return detail::success(first + prefix_len);
       }
 
@@ -913,7 +933,7 @@ template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
     return detail::failure(first, std::errc::invalid_argument);
   }
 
-  v = std::move(tmp);
+  swap(v, tmp);
   return res;
 }
 
@@ -943,16 +963,20 @@ template <typename I1, typename I2, typename I3>
   };
 
   auto* p = first;
-  p = write_num(p, v.major()); *p++ = '.';
-  p = write_num(p, v.minor()); *p++ = '.';
+  p = write_num(p, v.major());
+  *p++ = '.';
+  p = write_num(p, v.minor());
+  *p++ = '.';
   p = write_num(p, v.patch());
   if (!pre.empty()) {
     *p++ = '-';
-    for (char c : pre) *p++ = c;
+    for (char c : pre)
+      *p++ = c;
   }
   if (!meta.empty()) {
     *p++ = '+';
-    for (char c : meta) *p++ = c;
+    for (char c : meta)
+      *p++ = c;
   }
   return detail::success(p);
 }
@@ -1096,7 +1120,7 @@ template <typename L1, typename L2, typename L3, typename R1, typename R2, typen
   return version_change::prerelease;
 }
 
-// Returns -1, 0, or 1. Build metadata excluded.
+// Returns -1, 0, or 1. Ignores build metadata.
 template <typename L1, typename L2, typename L3, typename R1, typename R2, typename R3>
 [[nodiscard]] SEMVER_CONSTEXPR_CORE int compare(const version<L1, L2, L3>& lhs, const version<R1, R2, R3>& rhs) noexcept {
   return detail::compare_parsed(lhs, rhs);
@@ -1105,17 +1129,18 @@ template <typename L1, typename L2, typename L3, typename R1, typename R2, typen
 namespace detail {
   template <typename I1, typename I2, typename I3>
   struct range_comparator {
+    // Takes const& and copies: GCC 12 cannot constant-evaluate moving a short string out of a by-value parameter.
     SEMVER_CONSTEXPR_CORE range_comparator(const version<I1, I2, I3>& value, range_operator operation, bool include_from_zero = false) : bound(value), op(operation), include_prerelease_from_zero(include_from_zero) {}
 
     template <typename J1, typename J2, typename J3>
     SEMVER_CONSTEXPR_CORE bool contains(const version<J1, J2, J3>& other, prerelease_policy policy) const noexcept {
-      auto comparison = detail::compare_parsed(other, bound);
       if (policy == prerelease_policy::include && include_prerelease_from_zero) {
-        comparison = detail::compare_core(other, bound);
+        auto comparison = detail::compare_core(other, bound);
         if (comparison == 0)
           comparison = other.prerelease_tag().empty() ? 1 : detail::compare_prerelease_tags(other.prerelease_tag(), "0");
+        return matches(comparison);
       }
-      return matches(comparison);
+      return matches(detail::compare_parsed(other, bound));
     }
 
     SEMVER_CONSTEXPR_CORE bool matches(int comparison) const noexcept {
@@ -1158,7 +1183,7 @@ namespace detail {
 
   enum class upper_component : std::uint8_t { major, minor, patch };
 
-  // Increment the selected component without carrying between SemVer fields.
+  // Upper bound after the selected component. Fails on overflow instead of carrying.
   template <typename I1, typename I2, typename I3>
   SEMVER_CONSTEXPR_RANGES bool push_next_upper(std::uint64_t maj, std::uint64_t min_, std::uint64_t pat, upper_component component, std::vector<range_comparator<I1, I2, I3>>& out) {
     if (!version_components_in_range<I1, I2, I3>(maj, min_, pat))
@@ -1453,7 +1478,9 @@ namespace detail {
         if (visitor(version<O1, O2, O3>{bound.major(), bound.minor(), bound.patch()}))
           return true;
 
-        auto prerelease = std::string{bound.prerelease_tag()};
+        // assign, not std::string{sv}: Clang cannot constant-evaluate the latter with libstdc++.
+        std::string prerelease;
+        prerelease.assign(bound.prerelease_tag());
         prerelease += ".0";
         if (visitor(version<O1, O2, O3>{bound.major(), bound.minor(), bound.patch(), prerelease}))
           return true;
@@ -1567,6 +1594,29 @@ template <typename L1, typename L2, typename L3, typename R1, typename R2, typen
   return false;
 }
 
+namespace detail {
+  // Increment the final numeric identifier without limiting it to a machine integer.
+  SEMVER_CONSTEXPR_CORE void increment_prerelease_tag(std::string& tag) {
+    const auto dot_pos = tag.rfind('.');
+    const auto last_start = (dot_pos == std::string::npos) ? 0 : dot_pos + 1;
+    const auto last_id = std::string_view{tag}.substr(last_start);
+    if (is_numeric_identifier(last_id)) {
+      auto digit_pos = tag.size();
+      while (digit_pos > last_start && tag[digit_pos - 1] == '9') {
+        tag[digit_pos - 1] = '0';
+        --digit_pos;
+      }
+      if (digit_pos == last_start) {
+        tag.insert(last_start, 1, '1');
+      } else {
+        ++tag[digit_pos - 1];
+      }
+    } else {
+      tag += ".0";
+    }
+  }
+} // namespace semver::detail
+
 // Returns nullopt for an unsupported change, overflow, or an invalid prerelease when used.
 template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
 [[nodiscard]] SEMVER_CONSTEXPR_OPTIONAL std::optional<version<I1, I2, I3>> inc(const version<I1, I2, I3>& v, version_change change, std::string_view pre = {}) {
@@ -1625,24 +1675,10 @@ template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
   if (change != version_change::prerelease || v.prerelease_tag().empty())
     return version<I1, I2, I3>{base.major(), base.minor(), base.patch(), "0"};
 
-  auto tag = std::string{v.prerelease_tag()};
-  const auto dot_pos = tag.rfind('.');
-  const auto last_start = (dot_pos == std::string::npos) ? 0 : dot_pos + 1;
-  const auto last_id = std::string_view{tag}.substr(last_start);
-  if (detail::is_numeric_identifier(last_id)) {
-    auto digit_pos = tag.size();
-    while (digit_pos > last_start && tag[digit_pos - 1] == '9') {
-      tag[digit_pos - 1] = '0';
-      --digit_pos;
-    }
-    if (digit_pos == last_start) {
-      tag.insert(last_start, 1, '1');
-    } else {
-      ++tag[digit_pos - 1];
-    }
-  } else {
-    tag += ".0";
-  }
+  // assign, not std::string{sv}: Clang cannot constant-evaluate the latter with libstdc++.
+  std::string tag;
+  tag.assign(v.prerelease_tag());
+  detail::increment_prerelease_tag(tag);
 
   return version<I1, I2, I3>{base.major(), base.minor(), base.patch(), std::string_view{tag}};
 }
@@ -1669,7 +1705,7 @@ template <typename ForwardIt, typename I1, typename I2, typename I3>
   return result;
 }
 
-// Trims wrappers and spaces, then parses strictly.
+// Strips leading spaces, = and v or V, trims trailing spaces, then parses strictly.
 template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
 [[nodiscard]] SEMVER_CONSTEXPR_OPTIONAL std::optional<version<I1, I2, I3>> clean(std::string_view str) {
   if (str.size() > SEMVER_MAX_INPUT_LENGTH)
@@ -1702,6 +1738,7 @@ namespace literals {
 #undef SEMVER_CONSTEXPR_CORE
 #undef SEMVER_CONSTEXPR_OPTIONAL
 #undef SEMVER_CONSTEXPR_RANGES
+#undef SEMVER_THREE_WAY_COMPARISON
 
 namespace std {
   template <typename I1, typename I2, typename I3>
