@@ -145,9 +145,27 @@ int main() {
   exercise("from_chars prefix recovery", make_version,
     [&](auto& v) { return semver::from_chars(malformed.data(), malformed.data() + malformed.size(), v); }, unchanged_version,
     [&](auto result, const auto& v) { return result && result.ptr == malformed.data() + text.size() && v.to_string() == text; });
-  exercise("parse invalid suffix", make_version,
-    [&](auto& v) { return semver::parse(malformed, v); }, unchanged_version,
-    [&](auto result, const auto& v) { return result.ec == std::errc::invalid_argument && unchanged_version(v); });
+  // Rejection and validation happen before any tag is copied.
+  current_case = "parse invalid suffix";
+  {
+    auto v = make_version();
+    calls = 0;
+    armed = true;
+    const auto result = semver::parse(malformed, v);
+    armed = false;
+    require(calls == 0, current_case, "rejected input allocated");
+    require(result.ec == std::errc::invalid_argument && result.ptr == malformed.data() + malformed.size() && unchanged_version(v), current_case, "wrong result");
+  }
+  current_case = "valid";
+  {
+    calls = 0;
+    armed = true;
+    const bool accepted = semver::valid(text) && !semver::valid(malformed);
+    armed = false;
+    require(calls == 0, current_case, "validation allocated");
+    require(accepted, current_case, "wrong result");
+  }
+  require(live_count == 0, "no-allocation cases", "leaked storage");
 
   const auto old_range = "=" + original.substr(0, original.find('+'));
   const auto input = ">=1.2.3-" + tag + " <2.0.0 !=1.5.0 || =3.0.0-" + tag;

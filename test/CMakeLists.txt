@@ -50,32 +50,35 @@ endfunction()
 
 make_test_main(${PROJECT_NAME}-test-main)
 
+# Shared setup of a test executable: warnings, the semver target, and a pinned standard.
 # std is a CXX_STANDARD value, or empty when the caller passes the standard flag itself.
+function(setup_test_target target std)
+    target_compile_options(${target} PRIVATE ${OPTIONS})
+    target_link_libraries(${target} PRIVATE ${PROJECT_NAME})
+    set_target_properties(${target} PROPERTIES CXX_EXTENSIONS OFF)
+    if(std)
+        target_compile_features(${target} PRIVATE cxx_std_${std})
+        set_target_properties(${target} PROPERTIES CXX_STANDARD ${std} CXX_STANDARD_REQUIRED ON)
+    endif()
+endfunction()
+
 function(make_test target std)
     cmake_parse_arguments(PARSE_ARGV 2 TEST "" "MAIN" "SOURCES;DEFINITIONS")
     if(NOT TEST_MAIN)
         set(TEST_MAIN ${PROJECT_NAME}-test-main)
     endif()
     add_executable(${target} ${TEST_SOURCES})
+    setup_test_target(${target} "${std}")
     target_compile_definitions(${target} PRIVATE ${TEST_DEFINITIONS})
-    target_compile_options(${target} PRIVATE ${OPTIONS})
-    target_link_libraries(${target} PRIVATE ${PROJECT_NAME} ${TEST_MAIN})
-    set_target_properties(${target} PROPERTIES CXX_EXTENSIONS OFF)
-    if(std)
-        target_compile_features(${target} PRIVATE cxx_std_${std})
-        set_target_properties(${target} PROPERTIES CXX_STANDARD ${std} CXX_STANDARD_REQUIRED ON)
-    endif()
+    target_link_libraries(${target} PRIVATE ${TEST_MAIN})
     add_test(NAME ${target} COMMAND ${target})
 endfunction()
 
 function(make_config_test target std)
     add_executable(${target} test_config.cpp)
+    setup_test_target(${target} ${std})
     target_compile_definitions(${target} PRIVATE SEMVER_CONFIG_FILE=\"semver_test_config.hpp\" ${ARGN})
-    target_compile_options(${target} PRIVATE ${OPTIONS})
     target_include_directories(${target} PRIVATE config)
-    target_link_libraries(${target} PRIVATE ${PROJECT_NAME})
-    target_compile_features(${target} PRIVATE cxx_std_${std})
-    set_target_properties(${target} PROPERTIES CXX_EXTENSIONS OFF CXX_STANDARD ${std} CXX_STANDARD_REQUIRED ON)
     add_test(NAME ${target} COMMAND ${target})
 endfunction()
 
@@ -86,10 +89,7 @@ function(make_standalone_test target std)
         SEMVER_TEST_VERSION_MINOR=${PROJECT_VERSION_MINOR}
         SEMVER_TEST_VERSION_PATCH=${PROJECT_VERSION_PATCH}
     )
-    target_compile_options(${target} PRIVATE ${OPTIONS})
-    target_link_libraries(${target} PRIVATE ${PROJECT_NAME})
-    target_compile_features(${target} PRIVATE cxx_std_${std})
-    set_target_properties(${target} PROPERTIES CXX_EXTENSIONS OFF CXX_STANDARD ${std} CXX_STANDARD_REQUIRED ON)
+    setup_test_target(${target} ${std})
     add_test(NAME ${target} COMMAND ${target})
 endfunction()
 
@@ -107,11 +107,9 @@ endfunction()
 function(make_compile_fail_test case_name case_id expected_text)
     set(target ${PROJECT_NAME}-compile-fail-${case_name})
     add_executable(${target} EXCLUDE_FROM_ALL compile_fail.cpp)
-    target_compile_options(${target} PRIVATE ${OPTIONS})
-    target_compile_definitions(${target} PRIVATE SEMVER_COMPILE_FAIL_CASE=${case_id})
-    target_link_libraries(${target} PRIVATE ${PROJECT_NAME})
     # C++17 reports the static_assert; C++20 reports the requires clause first.
-    set_target_properties(${target} PROPERTIES CXX_EXTENSIONS OFF CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+    setup_test_target(${target} 17)
+    target_compile_definitions(${target} PRIVATE SEMVER_COMPILE_FAIL_CASE=${case_id})
     add_test(
         NAME ${target}
         COMMAND ${CMAKE_COMMAND}
@@ -135,9 +133,7 @@ make_test(${PROJECT_NAME}-oracle-cpp17.t 17 SOURCES test_oracle.cpp)
 
 # Global allocation replacement must not affect doctest or other test executables.
 add_executable(${PROJECT_NAME}-allocation-failure.t test_allocation_failure.cpp)
-target_link_libraries(${PROJECT_NAME}-allocation-failure.t PRIVATE ${PROJECT_NAME})
-target_compile_options(${PROJECT_NAME}-allocation-failure.t PRIVATE ${OPTIONS})
-set_target_properties(${PROJECT_NAME}-allocation-failure.t PROPERTIES CXX_EXTENSIONS OFF CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+setup_test_target(${PROJECT_NAME}-allocation-failure.t 17)
 if(SEMVER_MSVC_FRONTEND)
     # Debug string proxies allocate inside noexcept STL constructors. Injecting failure there
     # terminates even without semver; isolate buffer failures without changing the other tests.
