@@ -84,16 +84,21 @@ const ops = ['', '=', '>', '>=', '<', '<=', '^', '~'];
 const operands = [
   '0.0.0', '0.0.1', '0.1.0', '0.2.3', '1.0.0', '1.2.3', '1.2.4', '2.0.0', '0.0.0-0', '1.2.3-0', '1.2.3-alpha', '1.2.3-alpha.1', '2.0.0-rc.1', '0.2.3-beta',
   '0', '0.0', '0.1', '1', '1.2', '2',
-  '*', 'x', 'X', '0.x', '1.x', '1.X', '1.2.x', '1.2.*', '0.0.x',
+  '*', 'x', 'X', '0.x', '1.x', '1.X', '1.2.x', '1.2.*', '0.0.x', '1.x.x', 'x.x',
+  'v1.2.3', 'v1.2', 'v0', '1.2.3+build', '0.2.3+b.1', '1.2.3-alpha+b',
 ];
 const singles = ops.flatMap((op) => operands.map((o) => op + o));
 // Forms at or outside the edge of the documented grammar.
 const edge = [
   '', ' ', '1.x.x', '*.*.*', '1.x.3', '*.2', 'v1.2.3', '=v1.2.3', '>=v1.2', 'V1.2.3', '1.2.3+build', '>=1.2.3+b.1', '1.2+b',
-  '1.2.3 - 2.3.4', '1.2 - 2', '* - 1.2.3', '1.2.3-2.3.4', '~>1.2', '~=1.2', '==1.2.3', '>=1.2, <2', '>= 1.2.3', '> =1.2.3',
+  'vv1', 'v*', 'vx', 'v1.x', '~v1.2', '^v1', '!=v1.2.3', '>= v1', 'v 1', '1.2.3-a+b', '^1.2.3+b', '1.2.3+b - 2+c', '1.x+b', '*+b', '1.2.3+', '1.2.3+b..c', '1.2.3+b_c',
+  '1.2.3+b+c', '1.2.3 +b', '+b', 'v=1', '=v=1', '1.2.3-rev1+b', '1.2.3-v2+b', '~v1.2.3-rc.v1+meta',
+  '1.2.3 - 2.3.4', '1.2 - 2', '* - 1.2.3', '1.2.3-2.3.4', '=1.2.3 - 2', '=1 - 2', '1 - =2', '1.2.3-alpha - 2', '1 - 2.0.0-rc.1', '0 - 0.0.0-beta',
+  '0.0.0 - 1', '1.x - 2.x.x', '1.2.3 - *', '* - *', '2 - 1', '1 - 2 || 3', '>=1 1 - 2', '1 - 2 <3', '1 -2', '1- 2', '1 - 2 - 3', 'v1 - v2',
+  '1.2.3+b - 2', '1.2.3 - 4294967295.0.0', '4294967295 - 5', '1.2.3  -   2.3.4', '~>1.2', '~=1.2', '==1.2.3', '>=1.2, <2', '>= 1.2.3', '> =1.2.3',
   '>=1.2.3<2', '1.2.3 ||', '|| 1.2.3', '1.2.3 || || 2.0.0', '1.2.3 | 2.0.0', '!=1.2.3', '!=1.2', '^ 1.2', '~ 1.2', '01.2.3',
   '1.2.3-01', '1.2.3-', '1.2.3-alpha..1', '1.2.3-al_pha', '  1.2.3  ', '>=1.2.3  <2.0.0', '1.2.3||2.0.0', '>1.2.3-alpha.0',
-  '^0.0.0-0', '~0.0.0-0', '<0.0.0', '<0.0.0-0', '>*', '<*', '>=*', '=*', '^*', '~*', '>x', '<=1.x', '>1.2', '<=1.2', '=1.2',
+  '^0.0.0-0', '~0.0.0-0', '<0.0.0', '<0.0.0-0', '>*', '<*', '>=*', '=*', '^*', '~*', '>x', '~1.x.3', '^*.1', '1.x.x-alpha', '>=1.x.x', '^x.x','<=1.x', '>1.2', '<=1.2', '=1.2',
   '>=1.2.3 <2.0.0 || >=3.0.0', '~1.2.3-alpha || *', '4294967295.0.0', '^4294967295.0.0', '4294967296.0.0', '9007199254740991.0.0', '1.2.3.4', '1.2.3-alpha+build',
 ];
 const versions = [];
@@ -120,6 +125,14 @@ for (let i = 0; i < 4000; i++) {
   }
   generated.push(branches.join(' || '));
 }
+// Hyphen ranges are whole branches of two bare operands.
+const bareOperands = commonSingles.filter((r) => /^v?[\d*xX]/.test(r));
+for (let i = 0; i < 1000; i++) {
+  const branches = [];
+  for (let b = 1 + (next() % 2); b > 0; b--)
+    branches.push(next() % 3 === 0 ? pick(commonSingles) : `${pick(bareOperands)} - ${pick(bareOperands)}`);
+  generated.push(branches.join(' || '));
+}
 const ranges = [...new Set([...singles, ...edge, ...generated])];
 
 // Known causes are documented in README.md and doc/reference.md.
@@ -135,26 +148,27 @@ function acceptanceCause(r, ourEc, npmAccepts) {
   }
   if (r.trim() === '' || r.split('||').some((b) => b.trim() === ''))
     return 'empty input or empty || branch';
-  if (/\s-\s/.test(r))
-    return 'hyphen range';
-  if (/(^|[\s=<>~^])[vV]\d/.test(r))
-    return 'v prefix';
+  if (/(^|[\s=<>~^|])v(v|[*xX])/.test(r))
+    return 'v before a wildcard or a second v';
+  if (/(^|\|\|)\s*=\S*\s+-\s|\s-\s+=/.test(r))
+    return '= on a hyphen range end';
   if (/~[>=]/.test(r))
     return '~> and ~=';
   if (/[<>=]\s+=/.test(r))
     return 'whitespace inside an operator';
-  if (/\+/.test(r))
-    return 'build metadata in a bound';
-  if (/[*xX]\.[\d*xX]/.test(r))
-    return 'repeated or inner wildcard';
-  if (/(^|\s)[<>=~^]+\s*(\d+\.){0,2}[*xX]/.test(r))
-    return 'wildcard operand of an operator';
-  if (/(^|\s)(>|<=|=)\s*\d+(\.\d+)?(?=\s|$)/.test(r))
-    return 'partial operand of >, <=, or =';
+  if (/(^|[\s=<>~^|])v?(?!\d+\.\d+\.\d+)[\dxX*][\dxX*.]*\+/.test(r))
+    return 'build metadata on a partial or wildcard version';
+  if (/(^|\s)\+|\+[0-9A-Za-z.-]*\+/.test(r))
+    return 'detached or repeated build metadata';
+  if (/(^|[\s=<>~^|])v=/.test(r))
+    return 'v=';
+  if (/(^|[\s~^<>=]|\d\.)[*xX](\.[*xX])*(\.\d|-)/.test(r))
+    return 'numeric component or qualifier after a wildcard';
   return null;
 }
 
 const branchesOf = (r) => r.split(/\s*\|\|\s*/);
+const hyphenOf = (b) => /^\s*(\S+)\s+-\s+(\S+)\s*$/.exec(b);
 const comparatorsOf = (b) => b.trim().split(/\s+/).reduce((acc, t) => {
   if (acc.length && /^[<>=~^]+$/.test(acc[acc.length - 1]))
     acc[acc.length - 1] += t;
@@ -162,10 +176,16 @@ const comparatorsOf = (b) => b.trim().split(/\s+/).reduce((acc, t) => {
     acc.push(t);
   return acc;
 }, []);
-const isWildcard = (c) => ['*', 'x', 'X'].includes(c);
+// A full wildcard operand, alone or after an operator that keeps it a wildcard. >* and <* are not wildcards: they match nothing on both sides.
+const isWildcard = (c) => /^(>=|<=|=|~|\^)?[*xX](\.[*xX]){0,2}$/.test(c);
 // node-semver removes a >=0.0.0 lower bound under the default policy, also from expansions such as 0, 0.x, ^0.0, and ~0.
 // This library keeps it, so a 0.0.0 prerelease fails such a branch.
-const keepsZeroBound = (b) => comparatorsOf(b).some((c) => {
+// A hyphen range keeps its lower end as a >= bound.
+const lowerBoundsOf = (b) => {
+  const h = hyphenOf(b);
+  return h ? (isWildcard(h[1]) ? [] : ['>=' + h[1]]) : comparatorsOf(b);
+};
+const keepsZeroBound = (b) => lowerBoundsOf(b).some((c) => {
   if (c.startsWith('<') || isWildcard(c))
     return false;
   const e = new npm.Range(c).range;
@@ -177,9 +197,12 @@ const isZeroPrerelease = (v) => {
 };
 // Include policy: caret with major 0 starts at -0, partial tilde keeps its release lower bound.
 function includeBounds(c) {
+  // A v prefix and build metadata do not change the bounds.
+  c = c.replace(/^([<>=~^]*)v(?=\d)/, '$1').replace(/\+[0-9A-Za-z.-]*$/, '');
   if (/^\^0\.\d+\.\d+$/.test(c))
     return c + '-0';
-  const t = /^~(\d+)(?:\.(\d+))?$/.exec(c);
+  // A wildcard component counts as omitted: ~1.2.x is ~1.2.
+  const t = /^~(\d+)(?:\.(\d+))?$/.exec(c.replace(/(\.[*xX])+$/, ''));
   if (!t)
     return c;
   const major = BigInt(t[1]);

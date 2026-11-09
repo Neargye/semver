@@ -38,13 +38,16 @@ Unsupported forms include:
 - empty or ASCII-whitespace-only inputs
 - empty union branches such as `||`, `>=1 ||`, or `|| >=1`
 - `==`, commas, and leading-zero numeric components
-- prefixes such as `v1.2.3`, `~>1.2.3`, and `~=1.2.3`
+- prefixes such as `~>1.2.3`, `~=1.2.3`, `V1.2.3`, `vv1.2.3`, or `v` before a wildcard (`vx`)
 - whitespace inside an operator, such as `> =1.2.3`
-- hyphen ranges such as `1.2 - 2.3`
-- build metadata in range boundaries
+- hyphen ranges combined with other constraints, such as `>=1 2 - 3` or `1 - 2 <3`, or with an operator on an end, such as `~1 - 2`
+- a hyphen without whitespace on both sides, such as `1 -2`
+- build metadata on partial or wildcard versions, such as `1.2+build` or `1.x+build`
+- repeated or detached build metadata, such as `1.2.3+b+c` or `1.2.3 +b`
+- `v=` as in `v=1.2.3`
 - qualifiers on partial versions such as `1.2-alpha`
-- wildcard operands for comparators, tilde, or caret
-- partial operands for `>`, `<=`, `=`, and `!=`
+- numeric components or qualifiers after a wildcard, such as `1.x.3`, `~1.x.3`, or `1.x.x-alpha`
+- partial or wildcard operands for `!=`, such as `!=1.2` or `!=*`
 
 See [Differences from node-semver](reference.md#differences-from-node-semver) for forms and results that differ from npm.
 
@@ -78,6 +81,7 @@ Known configurations where a flag is `0` although the language supports the feat
 - MSVC before 19.30 (Visual Studio 2019): `SEMVER_HAS_CONSTEXPR_OPTIONAL` and `SEMVER_HAS_CONSTEXPR_RANGES`. Core operations stay available.
 - clang-cl with the MSVC standard library: `SEMVER_HAS_CONSTEXPR_OPTIONAL` and `SEMVER_HAS_CONSTEXPR_RANGES`.
 - libstdc++ before 14 with `_GLIBCXX_DEBUG`: `SEMVER_HAS_CONSTEXPR_RANGES`.
+- MSVC (not clang-cl) and GCC before 14: `SEMVER_HAS_CONSTEVAL_LITERAL`.
 
 GCC 13 to 15 cannot directly compare an `std::optional<version>` with a prerelease, returned by `inc`, `min_version`, or similar calls, inside `static_assert`. Store the result in a local variable within a constant-evaluated lambda first.
 

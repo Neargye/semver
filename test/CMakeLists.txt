@@ -13,6 +13,7 @@ set(SOURCES
 # Each first-use file is a separate translation unit; see the comment at the top of each file.
 set(CONSTEXPR_SOURCES
     constexpr/range.cpp
+    constexpr/range_text.cpp
     constexpr/parse.cpp
     constexpr/queries.cpp
     constexpr/inc.cpp
@@ -155,7 +156,7 @@ if("cxx_std_20" IN_LIST CMAKE_CXX_COMPILE_FEATURES)
         make_test_main(${PROJECT_NAME}-test-main-glibcxx-debug _GLIBCXX_DEBUG)
         make_test(${PROJECT_NAME}-glibcxx-debug-cpp20.t 20
             MAIN ${PROJECT_NAME}-test-main-glibcxx-debug
-            SOURCES constexpr/range.cpp constexpr/inc.cpp)
+            SOURCES constexpr/range.cpp constexpr/range_text.cpp constexpr/inc.cpp)
     endif()
 endif()
 

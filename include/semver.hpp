@@ -352,7 +352,7 @@ namespace semver {
       return number_in_range<R1>(major) && number_in_range<R2>(minor) && number_in_range<R3>(patch);
     }
 
-    // Returns npos, or the position of the digit where the number leaves Int.
+    // Returns npos, or the error position: the digit that overflows uint64, or the last digit of a value outside Int.
     template <typename Int>
     constexpr std::size_t convert_number(const number_scan& number, Int& out) noexcept {
       if (number.overflow != npos)
@@ -654,6 +654,10 @@ private:
   std::size_t current_ = 0;
 };
 
+constexpr bool is_wildcard(char c) noexcept {
+  return c == '*' || c == 'x' || c == 'X';
+}
+
 constexpr bool is_space(char c) noexcept {
   return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f';
 }
@@ -707,7 +711,6 @@ SEMVER_CONSTEXPR_CORE int compare_prerelease_tags(std::string_view lhs, std::str
 struct partial_version {
   std::optional<std::uint64_t> major, minor, patch;
   std::string_view prerelease; // empty if absent
-  bool wildcard = false;
 
   SEMVER_CONSTEXPR_CORE bool is_partial() const noexcept {
     return !major.has_value() || !minor.has_value() || !patch.has_value();
@@ -797,40 +800,20 @@ public:
   }
 
   SEMVER_CONSTEXPR_OPTIONAL from_chars_result parse_partial(partial_version& out) {
-    if (consume_wildcard()) {
-      out.wildcard = true;
-      return success(stream.ptr());
+    for (std::size_t i = 0; i < 3; ++i) {
+      if (i > 0 && !stream.consume('.'))
+        return success(stream.ptr()); // M or M.m
+      if (consume_wildcard()) {
+        skip_trailing_wildcards(i + 1);
+        return success(stream.ptr());
+      }
+
+      std::uint64_t n = 0;
+      if (auto r = parse_number(n); !r)
+        return r;
+
+      (i == 0 ? out.major : i == 1 ? out.minor : out.patch) = n;
     }
-
-    std::uint64_t n = 0;
-    if (auto r = parse_number(n); !r)
-      return r;
-
-    out.major = n;
-
-    if (!stream.consume('.'))
-      return success(stream.ptr()); // bare M
-
-    if (consume_wildcard()) {
-      out.wildcard = true;
-      return success(stream.ptr()); // M.<wildcard>
-    }
-    if (auto r = parse_number(n); !r)
-      return r;
-
-    out.minor = n;
-
-    if (!stream.consume('.'))
-      return success(stream.ptr()); // M.m
-
-    if (consume_wildcard()) {
-      out.wildcard = true;
-      return success(stream.ptr()); // M.m.<wildcard>
-    }
-    if (auto r = parse_number(n); !r)
-      return r;
-
-    out.patch = n;
 
     if (stream.consume('-')) {
       const auto rest = stream.rest();
@@ -842,6 +825,15 @@ public:
       stream.skip(tag.valid_end);
     }
 
+    // Build metadata of a complete version is validated and ignored, as in precedence.
+    if (stream.consume('+')) {
+      const auto tag = scan_tag(stream.rest(), 0, false);
+      if (tag.error != npos)
+        return failure(stream.ptr_at(stream.position() + tag.error));
+
+      stream.skip(tag.valid_end);
+    }
+
     return success(stream.ptr());
   }
 
@@ -849,7 +841,17 @@ private:
   cursor& stream;
 
   SEMVER_CONSTEXPR_CORE bool consume_wildcard() noexcept {
-    return stream.consume('*') || stream.consume('x') || stream.consume('X');
+    if (!stream.has() || !is_wildcard(stream.peek()))
+      return false;
+
+    stream.skip(1);
+    return true;
+  }
+
+  // Only wildcards may follow a wildcard, up to three components: 1.x.x, *.*.*.
+  SEMVER_CONSTEXPR_CORE void skip_trailing_wildcards(std::size_t components) noexcept {
+    for (; components < 3 && stream.has(1) && stream.peek() == '.' && is_wildcard(stream.peek(1)); ++components)
+      stream.skip(2);
   }
 };
 
@@ -896,7 +898,7 @@ template <typename Parser, typename Output>
   if (!input.at_end())
     return failure(input.ptr());
 
-  // swap, not assignment: MSVC 2019 cannot constant-evaluate assignment here.
+  // swap, not assignment: MSVC 2019 cannot constant-evaluate assignment of version here.
   using std::swap;
   swap(out, tmp);
   return success(input.ptr());
@@ -1155,6 +1157,25 @@ template <typename L1, typename L2, typename L3, typename R1, typename R2, typen
 }
 
 namespace detail {
+  SEMVER_CONSTEXPR_CORE bool operator_matches(range_operator op, int comparison) noexcept {
+    switch (op) {
+    case range_operator::less:
+      return comparison < 0;
+    case range_operator::less_or_equal:
+      return comparison <= 0;
+    case range_operator::greater:
+      return comparison > 0;
+    case range_operator::greater_or_equal:
+      return comparison >= 0;
+    case range_operator::equal:
+      return comparison == 0;
+    case range_operator::not_equal:
+      return comparison != 0;
+    default:
+      return false;
+    }
+  }
+
   template <typename I1, typename I2, typename I3>
   struct range_comparator {
     SEMVER_CONSTEXPR_CORE range_comparator(I1 maj, I2 min_, I3 pat, std::string_view prerelease, range_operator operation, bool include_from_zero) : bound(maj, min_, pat, prerelease), op(operation), include_prerelease_from_zero(include_from_zero) {}
@@ -1171,22 +1192,7 @@ namespace detail {
     }
 
     SEMVER_CONSTEXPR_CORE bool matches(int comparison) const noexcept {
-      switch (op) {
-      case range_operator::less:
-        return comparison < 0;
-      case range_operator::less_or_equal:
-        return comparison <= 0;
-      case range_operator::greater:
-        return comparison > 0;
-      case range_operator::greater_or_equal:
-        return comparison >= 0;
-      case range_operator::equal:
-        return comparison == 0;
-      case range_operator::not_equal:
-        return comparison != 0;
-      default:
-        return false;
-      }
+      return operator_matches(op, comparison);
     }
 
     version<I1, I2, I3> bound;
@@ -1203,6 +1209,43 @@ namespace detail {
       if (out.empty())
         out.reserve(2);
       out.emplace_back(static_cast<I1>(maj), static_cast<I2>(min_), static_cast<I3>(pat), prerelease, op, include_prerelease_from_zero);
+    }
+  };
+
+  // Receives expanded comparators and checks one version against them without storing them.
+  // Same result as comparator_set::contains on the comparators comparator_builder would store.
+  template <typename J1, typename J2, typename J3>
+  struct branch_matcher {
+    const version<J1, J2, J3>& value;
+    prerelease_policy policy;
+    bool all = true;
+    bool admits_prerelease = false;
+
+    SEMVER_CONSTEXPR_CORE void operator()(std::uint64_t maj, std::uint64_t min_, std::uint64_t pat, std::string_view prerelease, range_operator op, bool include_prerelease_from_zero) noexcept {
+      auto comparison = compare_numbers(value.major(), maj);
+      if (comparison == 0)
+        comparison = compare_numbers(value.minor(), min_);
+      if (comparison == 0)
+        comparison = compare_numbers(value.patch(), pat);
+
+      // A prerelease bound on the same M.m.p (not !=) admits prereleases under exclude, wherever it is in the branch.
+      if (comparison == 0 && op != range_operator::not_equal && !prerelease.empty())
+        admits_prerelease = true;
+
+      if (comparison == 0) {
+        const auto tag = value.prerelease_tag();
+        if (policy == prerelease_policy::include && include_prerelease_from_zero)
+          comparison = tag.empty() ? 1 : compare_prerelease_tags(tag, "0");
+        else if (tag.empty() != prerelease.empty())
+          comparison = tag.empty() ? 1 : -1;
+        else if (!tag.empty())
+          comparison = compare_prerelease_tags(tag, prerelease);
+      }
+      all = all && operator_matches(op, comparison);
+    }
+
+    SEMVER_CONSTEXPR_CORE bool result() const noexcept {
+      return all && (policy != prerelease_policy::exclude || value.prerelease_tag().empty() || admits_prerelease);
     }
   };
 
@@ -1236,11 +1279,19 @@ namespace detail {
     return maj < (std::numeric_limits<I1>::max)() && push_upper<I1, I2, I3>(maj + 1, 0, 0, emit);
   }
 
+  // Lower bound >=M.(m+1).0 or >=(M+1).0.0 after a partial operand, starting at -0 under include. Fails on overflow.
+  template <typename I1, typename I2, typename I3, typename Emit>
+  SEMVER_CONSTEXPR_RANGES bool push_next_lower(std::uint64_t maj, std::uint64_t min_, upper_component component, Emit& emit) {
+    if (!version_components_in_range<I1, I2, I3>(maj, min_, 0))
+      return false;
+    if (component == upper_component::minor)
+      return min_ < (std::numeric_limits<I2>::max)() && push_comparator<I1, I2, I3>(maj, min_ + 1, 0, {}, range_operator::greater_or_equal, emit, true);
+
+    return maj < (std::numeric_limits<I1>::max)() && push_comparator<I1, I2, I3>(maj + 1, 0, 0, {}, range_operator::greater_or_equal, emit, true);
+  }
+
   template <typename I1, typename I2, typename I3, typename Emit>
   SEMVER_CONSTEXPR_RANGES bool expand_to_next_line(const partial_version& pv, Emit& emit, bool include_prerelease_from_zero) {
-    if (!pv.major.has_value())
-      return true;
-
     const auto maj = pv.major.value_or(0);
     const auto min_ = pv.minor.value_or(0);
     const auto pat = pv.patch.value_or(0);
@@ -1274,12 +1325,26 @@ namespace detail {
     const auto maj = *pv.major;
     const auto min_ = pv.minor.value_or(0);
     const auto pat = pv.patch.value_or(0);
+    if (pv.is_partial()) {
+      // A partial operand stands for its whole version line: =1.2 is 1.2, <=1.2 is <1.3.0-0, and >1.2 is >=1.3.0.
+      const auto component = pv.minor.has_value() ? upper_component::minor : upper_component::major;
+      switch (op) {
+      case range_operator::equal:
+        return expand_to_next_line<I1, I2, I3>(pv, emit, true);
+      case range_operator::less_or_equal:
+        return push_next_upper<I1, I2, I3>(maj, min_, pat, component, emit);
+      case range_operator::greater:
+        return push_next_lower<I1, I2, I3>(maj, min_, component, emit);
+      default:
+        break;
+      }
+    }
     const auto prerelease = pv.is_partial() && op == range_operator::less ? std::string_view{"0"} : pv.prerelease;
     const auto include_prerelease_from_zero = pv.is_partial() && op == range_operator::greater_or_equal;
     return push_comparator<I1, I2, I3>(maj, min_, pat, prerelease, op, emit, include_prerelease_from_zero);
   }
 
-  enum class term_kind : std::uint8_t { bare, comparator, tilde, caret };
+  enum class term_kind : std::uint8_t { bare, comparator, tilde, caret, hyphen_lower, hyphen_upper };
 
   // One range term as written. The pointers locate diagnostics in the range text.
   struct range_term {
@@ -1290,21 +1355,21 @@ namespace detail {
     const char* version_start = nullptr;
   };
 
-  // The supported subset: an operator needs a numeric major without a wildcard,
-  // and a partial operand after a comparator only with >= or <.
+  // The supported subset: a wildcard component counts as omitted, and != needs a complete version.
   SEMVER_CONSTEXPR_OPTIONAL bool supported_term(const range_term& term) noexcept {
-    if (term.kind == term_kind::bare)
-      return true;
-    if (!term.operand.major.has_value() || term.operand.wildcard)
-      return false;
-
-    return term.kind != term_kind::comparator || !term.operand.is_partial() || term.op == range_operator::greater_or_equal || term.op == range_operator::less;
+    return term.kind != term_kind::comparator || term.op != range_operator::not_equal || !term.operand.is_partial();
   }
 
   // Emits the comparators of a supported term. Returns false when a bound does not fit I1, I2, I3.
   template <typename I1, typename I2, typename I3, typename Emit>
   SEMVER_CONSTEXPR_RANGES bool expand_term(const range_term& term, Emit& emit) {
     const auto& pv = term.operand;
+    if (!pv.major.has_value()) {
+      // A full wildcard: > and < match nothing (no version is below 0.0.0-0), the other forms everything.
+      const auto empty = term.kind == term_kind::comparator && (term.op == range_operator::greater || term.op == range_operator::less);
+      return !empty || push_comparator<I1, I2, I3>(0, 0, 0, "0", range_operator::less, emit);
+    }
+
     switch (term.kind) {
     case term_kind::bare:
       return pv.is_partial()
@@ -1314,6 +1379,12 @@ namespace detail {
       return expand_to_next_line<I1, I2, I3>(pv, emit, false);
     case term_kind::caret:
       return expand_caret<I1, I2, I3>(pv, emit);
+    case term_kind::hyphen_lower:
+      // Like >=, but a lower end without prerelease always starts at -0 under include, as in node-semver.
+      return push_comparator<I1, I2, I3>(*pv.major, pv.minor.value_or(0), pv.patch.value_or(0), pv.prerelease, range_operator::greater_or_equal, emit, pv.prerelease.empty());
+    case term_kind::hyphen_upper:
+      // node-semver writes a complete upper end as <M.m.(p+1)-0 under include. That is the same set as <=M.m.p, which cannot overflow.
+      return expand_comparator<I1, I2, I3>(pv, range_operator::less_or_equal, emit);
     case term_kind::comparator:
       break;
     }
@@ -1360,6 +1431,161 @@ namespace detail {
       return false;
     }
   };
+
+  // Counts the range text, or writes it when out is set. Write only into a buffer of the counted size.
+  struct range_text_sink {
+    char* out = nullptr;
+    std::size_t size = 0;
+
+    constexpr void put(char c) noexcept {
+      if (out)
+        *out++ = c;
+      ++size;
+    }
+
+    constexpr void put(std::string_view s) noexcept {
+      for (const char c : s)
+        put(c);
+    }
+
+    template <typename Int>
+    constexpr void put_number(Int n) noexcept {
+      const auto len = length(n);
+      if (out) {
+        uint_write_backward(out + len, n);
+        out += len;
+      }
+      size += len;
+    }
+  };
+
+  template <typename I1, typename I2, typename I3>
+  SEMVER_CONSTEXPR_RANGES void put_bound(range_text_sink& out, const version<I1, I2, I3>& bound) noexcept {
+    out.put_number(bound.major());
+    out.put('.');
+    out.put_number(bound.minor());
+    out.put('.');
+    out.put_number(bound.patch());
+    if (bound.is_prerelease()) {
+      out.put('-');
+      out.put(bound.prerelease_tag());
+    }
+  }
+
+  constexpr void put_operator(range_text_sink& out, range_operator op) noexcept {
+    switch (op) {
+    case range_operator::less:
+      return out.put('<');
+    case range_operator::less_or_equal:
+      return out.put("<=");
+    case range_operator::greater:
+      return out.put('>');
+    case range_operator::greater_or_equal:
+      return out.put(">=");
+    case range_operator::not_equal:
+      return out.put("!=");
+    default:
+      return; // A bare version means =.
+    }
+  }
+
+  // The <M.m.p-0 upper bound that ends a version line.
+  template <typename I1, typename I2, typename I3>
+  SEMVER_CONSTEXPR_RANGES bool is_line_end(const range_comparator<I1, I2, I3>& rc, std::uint64_t maj, std::uint64_t min_, std::uint64_t pat) noexcept {
+    return rc.op == range_operator::less && !rc.include_prerelease_from_zero && rc.bound.prerelease_tag() == "0" &&
+           static_cast<std::uint64_t>(rc.bound.major()) == maj && static_cast<std::uint64_t>(rc.bound.minor()) == min_ && static_cast<std::uint64_t>(rc.bound.patch()) == pat;
+  }
+
+  // A whole branch >=A, starting at -0 under include, with an optional upper bound: the hyphen range A - B.
+  template <typename I1, typename I2, typename I3>
+  SEMVER_CONSTEXPR_RANGES bool put_hyphen(range_text_sink& out, const std::vector<range_comparator<I1, I2, I3>>& cs) noexcept {
+    if (cs.size() == 1) {
+      put_bound(out, cs[0].bound);
+      out.put(" - *");
+      return true;
+    }
+    if (cs.size() != 2)
+      return false;
+
+    const auto& upper = cs[1];
+    const std::uint64_t maj = upper.bound.major();
+    const std::uint64_t min_ = upper.bound.minor();
+    if (upper.op == range_operator::less_or_equal) {
+      put_bound(out, cs[0].bound);
+      out.put(" - ");
+      put_bound(out, upper.bound);
+      return true;
+    }
+    // A partial upper end B stands for <(next line of B)-0.
+    if (min_ != 0 ? !is_line_end(upper, maj, min_, 0) : (maj == 0 || !is_line_end(upper, maj, 0, 0)))
+      return false;
+
+    put_bound(out, cs[0].bound);
+    out.put(" - ");
+    if (min_ != 0) {
+      out.put_number(maj);
+      out.put('.');
+      out.put_number(min_ - 1);
+    } else {
+      out.put_number(maj - 1);
+    }
+    return true;
+  }
+
+  // Writes expanded comparators so that parsing the text gives the same comparators. A lower bound that starts at -0
+  // under include has no comparator syntax, so it is written as the shorthand that produces it: >=M.m, ^0.m.p, or A - B.
+  template <typename I1, typename I2, typename I3>
+  SEMVER_CONSTEXPR_RANGES void put_branch(range_text_sink& out, const std::vector<range_comparator<I1, I2, I3>>& cs) noexcept {
+    if (cs.empty())
+      return out.put('*');
+
+    for (std::size_t i = 0; i < cs.size(); ++i) {
+      if (i > 0)
+        out.put(' ');
+
+      const auto& rc = cs[i];
+      const std::uint64_t maj = rc.bound.major();
+      const std::uint64_t min_ = rc.bound.minor();
+      const std::uint64_t pat = rc.bound.patch();
+      if (rc.include_prerelease_from_zero && pat == 0) {
+        out.put(">=");
+        out.put_number(maj);
+        if (min_ != 0) {
+          out.put('.');
+          out.put_number(min_);
+        }
+        continue;
+      }
+      if (rc.include_prerelease_from_zero) {
+        // Only ^0.m.p and the lower end of a hyphen range make such a bound with a nonzero patch.
+        const auto& next = i + 1 < cs.size() ? cs[i + 1] : rc;
+        const bool caret = maj == 0 && i + 1 < cs.size() &&
+                           (min_ != 0 ? min_ + 1 != 0 && is_line_end(next, 0, min_ + 1, 0) : pat + 1 != 0 && is_line_end(next, 0, 0, pat + 1));
+        if (caret) {
+          out.put('^');
+          put_bound(out, rc.bound);
+          ++i;
+          continue;
+        }
+        if (i == 0 && put_hyphen(out, cs))
+          return;
+      }
+      put_operator(out, rc.op);
+      put_bound(out, rc.bound);
+    }
+  }
+
+  template <typename I1, typename I2, typename I3>
+  SEMVER_CONSTEXPR_RANGES void put_range(range_text_sink& out, const std::vector<comparator_set<I1, I2, I3>>& branches) noexcept {
+    if (branches.empty())
+      return out.put("<0.0.0-0"); // matches nothing
+
+    for (std::size_t i = 0; i < branches.size(); ++i) {
+      if (i > 0)
+        out.put(" || ");
+      put_branch(out, branches[i].comparators());
+    }
+  }
 }
 
 template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
@@ -1383,6 +1609,17 @@ public:
         return true;
     }
     return false;
+  }
+
+  // Parsing the text gives the same comparators. An empty range is <0.0.0-0. Bound build metadata is dropped.
+  [[nodiscard]] SEMVER_CONSTEXPR_RANGES std::string to_string() const {
+    detail::range_text_sink count;
+    detail::put_range(count, branches);
+    std::string result;
+    result.resize(count.size);
+    detail::range_text_sink out{result.data()};
+    detail::put_range(out, branches);
+    return result;
   }
 
 private:
@@ -1409,10 +1646,32 @@ namespace detail {
 
       do {
         detail::comparator_set<I1, I2, I3> branch;
-        if (const auto res = parse_branch(branch); !res)
+        comparator_builder<I1, I2, I3> builder{branch.comparators_};
+        if (const auto res = parse_branch<I1, I2, I3>(builder); !res)
           return res;
 
         out.branches.push_back(std::move(branch));
+        skip_whitespaces();
+
+      } while (stream.consume("||"));
+
+      return success(stream.ptr());
+    }
+
+    // Same grammar and errors as parse, but checks v per branch instead of storing comparators.
+    // Every branch is parsed after a match, so invalid text never satisfies.
+    template <typename I1, typename I2, typename I3, typename J1, typename J2, typename J3>
+    SEMVER_CONSTEXPR_RANGES from_chars_result match(const version<J1, J2, J3>& v, prerelease_policy policy, bool& matched) {
+      skip_whitespaces();
+      if (stream.at_end())
+        return failure(stream.ptr());
+
+      do {
+        branch_matcher<J1, J2, J3> matcher{v, policy};
+        if (const auto res = parse_branch<I1, I2, I3>(matcher); !res)
+          return res;
+
+        matched = matched || matcher.result();
         skip_whitespaces();
 
       } while (stream.consume("||"));
@@ -1428,7 +1687,7 @@ namespace detail {
         return false;
 
       const auto c = stream.peek();
-      return c == '<' || c == '>' || c == '=' || c == '!' || c == '~' || c == '^' || c == '*' || c == 'x' || c == 'X' || is_digit(c);
+      return c == '<' || c == '>' || c == '=' || c == '!' || c == '~' || c == '^' || c == 'v' || is_wildcard(c) || is_digit(c);
     }
 
     SEMVER_CONSTEXPR_RANGES bool consume_operator(range_operator& op) noexcept {
@@ -1474,6 +1733,10 @@ namespace detail {
         skip_whitespaces();
 
       term.version_start = stream.ptr();
+      // One v directly before a numeric major, as in v1.2.3 or >=v1.2. Version parsing stays strict.
+      if (stream.has(1) && stream.peek() == 'v' && is_digit(stream.peek(1)))
+        stream.advance();
+
       version_parser parser{stream};
       if (const auto result = parser.parse_partial(term.operand); !result)
         return result;
@@ -1484,18 +1747,55 @@ namespace detail {
       return success(stream.ptr());
     }
 
-    template <typename I1, typename I2, typename I3>
-    SEMVER_CONSTEXPR_RANGES from_chars_result parse_branch(detail::comparator_set<I1, I2, I3>& out) {
-      comparator_builder<I1, I2, I3> builder{out.comparators_};
+    // A hyphen needs whitespace on both sides: 1.2.3-2 is a prerelease, and 1 -2 is an error.
+    SEMVER_CONSTEXPR_RANGES bool consume_hyphen() noexcept {
+      if (!stream.has(1) || stream.peek() != '-' || !is_space(stream.peek(1)))
+        return false;
+
+      stream.advance();
+      return true;
+    }
+
+    // "A - B" forms a whole branch: both ends are bare operands, and no other term may follow.
+    template <typename I1, typename I2, typename I3, typename Emit>
+    SEMVER_CONSTEXPR_RANGES from_chars_result parse_hyphen(range_term& lower, Emit& emit) {
+      lower.kind = term_kind::hyphen_lower;
+      if (!expand_term<I1, I2, I3>(lower, emit))
+        return failure(lower.first, std::errc::result_out_of_range);
+
+      range_term upper;
+      if (const auto result = read_term(upper); !result)
+        return result;
+      if (upper.kind != term_kind::bare)
+        return failure(upper.first);
+
+      upper.kind = term_kind::hyphen_upper;
+      if (!expand_term<I1, I2, I3>(upper, emit))
+        return failure(upper.first, std::errc::result_out_of_range);
+
+      skip_whitespaces();
+      if (can_start_term())
+        return failure(stream.ptr());
+
+      return success(stream.ptr());
+    }
+
+    template <typename I1, typename I2, typename I3, typename Emit>
+    SEMVER_CONSTEXPR_RANGES from_chars_result parse_branch(Emit& emit) {
+      auto first_term = true;
       do {
         range_term term;
         if (const auto result = read_term(term); !result)
           return result;
 
-        if (!expand_term<I1, I2, I3>(term, builder))
+        const auto has_separator = skip_whitespaces();
+        if (first_term && term.kind == term_kind::bare && has_separator && consume_hyphen())
+          return parse_hyphen<I1, I2, I3>(term, emit);
+        first_term = false;
+
+        if (!expand_term<I1, I2, I3>(term, emit))
           return failure(term.first, std::errc::result_out_of_range);
 
-        const auto has_separator = skip_whitespaces();
         if (can_start_term() && !has_separator)
           return failure(stream.ptr());
       } while (can_start_term());
@@ -1600,14 +1900,36 @@ template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
   return std::nullopt;
 }
 
-// Parses range_str and checks containment. Pre-parse the range for hot paths.
+// Same as parsing range_str into range_set<I1, I2, I3> and calling contains, but without storing the range or allocating.
+// The whole text is validated on every call. Pre-parse the range to check many versions.
 template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
 [[nodiscard]] SEMVER_CONSTEXPR_RANGES bool satisfies(const version<I1, I2, I3>& v, std::string_view range_str, prerelease_policy policy = prerelease_policy::exclude) {
-  range_set<I1, I2, I3> rs;
-  if (!parse(range_str, rs))
+  if (range_str.size() > SEMVER_MAX_INPUT_LENGTH)
     return false;
 
-  return rs.contains(v, policy);
+  detail::cursor input{range_str};
+  bool matched = false;
+  return detail::range_parser{input}.match<I1, I2, I3>(v, policy, matched) && input.at_end() && matched;
+}
+
+// Writes range_set::to_string() without allocation, following std::to_chars conventions.
+template <typename I1, typename I2, typename I3>
+[[nodiscard]] SEMVER_CONSTEXPR_RANGES to_chars_result to_chars(char* first, char* last, const range_set<I1, I2, I3>& rs) noexcept {
+  const auto& branches = detail::range_set_access::branches(rs);
+  detail::range_text_sink count;
+  detail::put_range(count, branches);
+  if (!first || !last || last < first || static_cast<std::size_t>(last - first) < count.size)
+    return detail::failure(last);
+
+  detail::range_text_sink out{first};
+  detail::put_range(out, branches);
+  return detail::success(out.out);
+}
+
+// Writes range_set::to_string() to a narrow stream.
+template <typename Traits, typename I1, typename I2, typename I3>
+std::basic_ostream<char, Traits>& operator<<(std::basic_ostream<char, Traits>& os, const range_set<I1, I2, I3>& rs) {
+  return os << rs.to_string().c_str();
 }
 
 // Returns the lowest representable version satisfying rs, or nullopt if none exists.
@@ -1681,9 +2003,14 @@ namespace detail {
       tag += ".0";
     }
   }
+
+  // True if the identifiers of prefix begin tag: "alpha" begins "alpha.1", but not "alphabet".
+  constexpr bool starts_with_identifiers(std::string_view tag, std::string_view prefix) noexcept {
+    return tag.substr(0, prefix.size()) == prefix && (tag.size() == prefix.size() || tag[prefix.size()] == '.');
+  }
 } // namespace semver::detail
 
-// Returns nullopt for an unsupported change, overflow, or an invalid prerelease when used.
+// Returns nullopt for an unsupported change, overflow, an invalid prerelease, or a prerelease that would not increase the version.
 template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
 [[nodiscard]] SEMVER_CONSTEXPR_OPTIONAL std::optional<version<I1, I2, I3>> inc(const version<I1, I2, I3>& v, version_change change, std::string_view pre = {}) {
   if (!pre.empty() && (change == version_change::major || change == version_change::minor || change == version_change::patch))
@@ -1735,7 +2062,14 @@ template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
   if (!pre.empty()) {
     if (!detail::validate_prerelease_tag(pre))
       return std::nullopt;
-    return version<I1, I2, I3>{base.major(), base.minor(), base.patch(), pre};
+
+    version<I1, I2, I3> next{base.major(), base.minor(), base.patch(), pre};
+    if (v < next)
+      return next;
+
+    // The result must be greater than v: a tag that begins with pre is incremented, a lower pre is rejected.
+    if (!detail::starts_with_identifiers(v.prerelease_tag(), pre))
+      return std::nullopt;
   }
 
   if (change != version_change::prerelease || v.prerelease_tag().empty())
@@ -1835,6 +2169,15 @@ namespace std {
     template <typename FormatContext>
     auto format(const semver::version<I1, I2, I3>& v, FormatContext& ctx) const {
       const auto s = v.to_string();
+      return formatter<string_view>::format(s, ctx);
+    }
+  };
+
+  template <typename I1, typename I2, typename I3>
+  struct formatter<semver::range_set<I1, I2, I3>> : formatter<string_view> {
+    template <typename FormatContext>
+    auto format(const semver::range_set<I1, I2, I3>& rs, FormatContext& ctx) const {
+      const auto s = rs.to_string();
       return formatter<string_view>::format(s, ctx);
     }
   };

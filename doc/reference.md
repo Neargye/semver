@@ -147,6 +147,7 @@ All parsing respects the component types and `SEMVER_MAX_INPUT_LENGTH`.
 semver::version<> v;
 const auto result = semver::parse("1.2.3-alpha+build.7", v);
 if (!result) {
+  // result.ec holds the error, and v is unchanged.
 }
 ```
 
@@ -256,26 +257,38 @@ Range bounds must fit the `range_set` component types. Versions tested against a
 Separate constraints with whitespace to require all of them (AND). Join branches with `||` to accept either (OR). All ASCII whitespace is accepted around ranges, between constraints, and after operators. Empty input and empty `||` branches are invalid.
 
 - Use a complete version (`1.2.3`) or a partial version (`1` or `1.2`). Components are decimal integers without leading zeros.
-- `>=`, `<`, `~`, and `^` accept complete or partial versions. `>`, `<=`, `=`, and `!=` require complete versions.
-- `*`, `x`, and `X` work alone or as the last component (`1.x`, `1.2.*`), without an operator.
-- Prerelease tags require a complete version. Build metadata is not accepted in range bounds.
+- Comparison operators, `~`, and `^` accept complete or partial versions, except `!=`, which requires a complete version.
+- `*`, `x`, and `X` replace a component and every component after it: `1.x`, `1.2.*`, `1.x.x`, or `*.*.*`. A wildcard component counts as omitted, so `>=1.x` means `>=1` and `~1.2.x` means `~1.2`.
+- A hyphen range `A - B` matches from `A` through `B` and forms a whole `||` branch. Its ends take no operator and may be complete, partial, or wildcard versions. The hyphen needs whitespace on both sides, because `1.2.3-2` is a prerelease.
+- Prerelease tags require a complete version. Build metadata is accepted only after a complete version and is ignored, as in precedence: `1.2.3+build` means `1.2.3`.
+- A version may start with one lowercase `v`, as in `v1.2.3` or `>=v1.2`. Version parsing does not accept it.
 
 The table shows bounds for the default policy. See [Prerelease matching](#prerelease-matching) for `prerelease_policy::include`.
 
 | Form | Expansion or effect |
 | --- | --- |
 | `*`, `x`, or `X` | no bounds |
+| `>=*`, `<=*`, `=*`, `~*`, or `^*` | no bounds |
+| `>*` or `<*` | matches nothing |
 | `1.2.3` | `=1.2.3` |
-| `1`, `1.*`, or `1.x` | `>=1.0.0 <2.0.0-0` |
+| `1`, `1.x`, or `1.x.x` | `>=1.0.0 <2.0.0-0` |
 | `1.2`, `1.2.*`, or `1.2.x` | `>=1.2.0 <1.3.0-0` |
 | `>=1.2` | `>=1.2.0` |
 | `<2` | `<2.0.0-0` |
+| `>1.2` | `>=1.3.0` |
+| `<=1.2` | `<1.3.0-0` |
+| `=1.2` | same as `1.2` |
 | `!=1.2.3` | excludes `1.2.3` by SemVer precedence without enabling prerelease matching |
 | `~1` | `>=1.0.0 <2.0.0-0` |
 | `~1.2` | `>=1.2.0 <1.3.0-0` |
 | `^1.2` | `>=1.2.0 <2.0.0-0` |
 | `^0.2.3` | `>=0.2.3 <0.3.0-0` |
 | `^0.0.3` | `>=0.0.3 <0.0.4-0` |
+| `1.2.3 - 2.3.4` | `>=1.2.3 <=2.3.4` |
+| `1.2 - 2` | `>=1.2.0 <3.0.0-0` |
+| `* - 2.3` | `<2.4.0-0` |
+| `v1.2.3` | same as `1.2.3` |
+| `>=1.2.3+build` | same as `>=1.2.3` |
 
 ```cpp
 const auto range = semver::try_parse_range(" >=1.2 <2 || ~3.1 ");
@@ -300,14 +313,39 @@ For example, `>=1.2.3-alpha <2` can match `1.2.3-beta`, but not `1.3.0-beta`.
 
 `prerelease_policy::include` removes this filter, so `*`, `x`, and `X` match every version. Shorthand bounds work as follows:
 
-- Partial ranges and partial `>=` constraints start at `-0`. For example, `>=1.2` starts at `1.2.0-0`.
-- Partial `<` constraints end at `-0`, so `<2` means `<2.0.0-0`.
+- Partial ranges and partial `>=`, `>`, and `=` constraints start at `-0`. For example, `>=1.2` starts at `1.2.0-0` and `>1.2` starts at `1.3.0-0`.
+- Partial `<` and `<=` constraints end at `-0`, so `<2` means `<2.0.0-0` and `<=1.2` means `<1.3.0-0`.
 - Caret ranges start at `-0` when components are omitted or the major version is zero.
+- Hyphen ranges start at `-0` unless the lower end has a prerelease tag, so `1.2.3 - 2.3.4` matches `1.2.3-alpha`. A partial upper end ends at `-0`, as with `<=`.
 - Tilde ranges, complete comparators, and complete caret ranges with a nonzero major keep their release lower bound.
 
 An explicit prerelease tag always remains the exact bound.
 
 Partial, tilde, and caret ranges exclude the next version line and its prereleases. For example, `1.2` ends at `<1.3.0-0`.
+
+### Range text
+
+```cpp
+std::string range_set<...>::to_string() const;
+
+to_chars_result to_chars(char* first, char* last, const range_set<...>& range) noexcept;
+
+std::basic_ostream<char, Traits>& operator<<(std::basic_ostream<char, Traits>& os, const range_set<...>& range);
+```
+
+`to_string`, `to_chars`, `operator<<`, and `std::formatter` write the expanded comparators, not the original text. Comparators are separated by one space and branches by ` || `. Parsing the text into the same component types gives the same comparators, so matching, `min_version`, and `intersects` give the same answers under both policies. The exception is a default-constructed `range_set`, which has no branches and writes `<0.0.0-0`, a range that also matches nothing. The text can be longer than `SEMVER_MAX_INPUT_LENGTH`, and then it does not parse.
+
+A lower bound that starts at `-0` under `prerelease_policy::include` is written as the shorthand that produces it: `>=1.2` rather than `>=1.2.0`, `^0.2.3`, or a hyphen range. Build metadata of bounds is not kept. `to_chars` writes nothing and returns `std::errc::value_too_large` with `ptr == last` when the buffer is too small.
+
+| Range | Text |
+| --- | --- |
+| `^1.2.3` | `>=1.2.3 <2.0.0-0` |
+| `~1.2` | `>=1.2.0 <1.3.0-0` |
+| `1.2` | `>=1.2 <1.3.0-0` |
+| `>1.2` | `>=1.3` |
+| `^0.2.3` | `^0.2.3` |
+| `1.2.3 - 2` | `1.2.3 - 2` |
+| `v1.2.3+build \|\| *` | `1.2.3 \|\| *` |
 
 ### Range utilities
 
@@ -323,7 +361,7 @@ std::optional<version<...>> min_version(const range_set<...>& range, prerelease_
 bool intersects(const range_set<...>& lhs, const range_set<...>& rhs, prerelease_policy policy = prerelease_policy::exclude);
 ```
 
-`satisfies` parses the range using the version's component types and returns `false` on a parse error. To reuse a parsed range, call `range.contains(value, policy)`. `min_satisfying` and `max_satisfying` return `last` when no element matches.
+`satisfies` gives the same result as parsing the range into the version's component types and calling `contains`, and returns `false` on a parse error. It checks the version while parsing, so it does not store the range or allocate. The whole text is validated on every call, including the branches after a matching one. To reuse a parsed range, call `range.contains(value, policy)`. `min_satisfying` and `max_satisfying` return `last` when no element matches.
 
 `min_version` returns the lowest matching version that fits the range's component types, or `std::nullopt` if none does. For `range_set<std::uint8_t>`, `>1.2.255` has minimum `1.3.0`, while `>255.255.255` has no representable match.
 
@@ -356,6 +394,8 @@ For `major`, `minor`, and `patch`, the prerelease argument must be empty. Other 
 `major`, `minor`, and `patch` work like the corresponding `bump_*` member and clear both qualifiers. For example, a patch increment of `1.2.3-rc.1` produces `1.2.4`.
 
 Without an explicit tag, `premajor`, `preminor`, and `prepatch` use `0`. `prerelease` increments the last identifier if it is numeric (`alpha.9` becomes `alpha.10`), or appends `.0` otherwise. For a release, it bumps patch and adds `-0`.
+
+The result is always greater than the input, or `std::nullopt`. This matters only for `prerelease` with an explicit tag on a prerelease version. If the current prerelease begins with the identifiers of the tag, it is incremented as above: `1.2.3-alpha.1` with `alpha` becomes `1.2.3-alpha.2`, and `1.2.3-alpha` with `alpha` becomes `1.2.3-alpha.0`. Otherwise the tag replaces the prerelease (`1.2.3-alpha` with `beta` becomes `1.2.3-beta`), and a tag that would not increase the version returns `std::nullopt` (`1.2.3-beta` with `alpha`).
 
 ## Literals
 

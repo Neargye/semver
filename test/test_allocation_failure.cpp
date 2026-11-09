@@ -196,6 +196,20 @@ int main() {
       return result && result.ptr == input.data() + input.size() && !rs.contains(sentinel) &&
         rs.contains(witnesses[1]) && !rs.contains(witnesses[2]) && rs.contains(witnesses[3]) && rs.contains(witnesses[5]);
     });
+  // satisfies streams the range: no allocation, also for long prerelease bounds and after a matching branch.
+  current_case = "satisfies";
+  {
+    const auto long_pre = semver::from_string("1.2.3-" + tag);
+    const auto late_invalid = "=1.2.3-" + tag + " || >=1.2.3-" + tag + " <2 || x.y";
+    calls = 0;
+    armed = true;
+    const bool accepted = semver::satisfies(long_pre, input) && !semver::satisfies(sentinel, input) &&
+      semver::satisfies(witnesses[3], input, semver::prerelease_policy::include) && !semver::satisfies(long_pre, late_invalid);
+    armed = false;
+    require(calls == 0, current_case, "satisfies allocated");
+    require(accepted, current_case, "wrong result");
+  }
+
   const auto invalid_range = input + " || >=";
   exercise("parse invalid OR branch", make_range,
     [&](auto& rs) { return semver::parse(invalid_range, rs); }, unchanged_range,

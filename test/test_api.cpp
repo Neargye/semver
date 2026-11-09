@@ -74,6 +74,14 @@ TEST_CASE("inc preserves the documented increment rules") {
     {"1.2.3", version_change::preminor, "rc.1", "1.3.0-rc.1"},
     {"1.2.3", version_change::prepatch, "alpha", "1.2.4-alpha"},
     {"1.0.0-alpha.1", version_change::prerelease, "beta", "1.0.0-beta"},
+    {"1.2.3-alpha", version_change::prerelease, "alpha.1", "1.2.3-alpha.1"},
+    {"1.2.3-alpha.1", version_change::prerelease, "alpha", "1.2.3-alpha.2"},
+    {"1.2.3-alpha.9", version_change::prerelease, "alpha", "1.2.3-alpha.10"},
+    {"1.2.3-alpha", version_change::prerelease, "alpha", "1.2.3-alpha.0"},
+    {"1.2.3-alpha.beta", version_change::prerelease, "alpha", "1.2.3-alpha.beta.0"},
+    {"1.2.3-alpha.1", version_change::prerelease, "alpha.1", "1.2.3-alpha.2"},
+    {"1.2.3-1", version_change::prerelease, "1", "1.2.3-2"},
+    {"1.2.3-rc.1+build", version_change::prerelease, "rc", "1.2.3-rc.2"},
     {"1.2.3-rc.1+build", version_change::major, "", "2.0.0"},
     {"1.2.3-rc.1+build", version_change::minor, "", "1.3.0"},
     {"1.2.3-rc.1+build", version_change::patch, "", "1.2.4"},
@@ -103,6 +111,45 @@ TEST_CASE("inc rejects unsupported changes and invalid tags") {
     CHECK_FALSE(inc(v, version_change::major, "beta"));
     CHECK_FALSE(inc(v, version_change::minor, "rc.1"));
     CHECK_FALSE(inc(v, version_change::patch, "0"));
+  }
+}
+
+TEST_CASE("inc rejects a prerelease tag that would not increase the version") {
+  struct row {
+    std::string_view input;
+    std::string_view prerelease;
+  };
+  constexpr row cases[] = {
+    {"1.2.3-beta", "alpha"},
+    {"1.2.3-alphabet", "alpha"},
+    {"1.2.3-alpha.5", "alpha.1"},
+    {"1.2.3-alpha.beta", "alpha.alpha"},
+    {"1.2.3-rc.1", "beta.0"},
+    {"1.2.3-1", "0"},
+  };
+  for (const auto& c : cases) {
+    CAPTURE(c.input);
+    CAPTURE(c.prerelease);
+    CHECK_FALSE(inc(from_string(c.input), version_change::prerelease, c.prerelease));
+  }
+}
+
+TEST_CASE("inc returns a version greater than its input") {
+  constexpr std::string_view inputs[] = {"0.0.0", "1.2.3", "1.2.3-0", "1.2.3-1", "1.2.3-alpha", "1.2.3-alpha.1", "1.2.3-alpha.beta", "1.2.3-beta+b", "1.2.3-rc.1"};
+  constexpr std::string_view tags[] = {"", "0", "1", "alpha", "alpha.0", "alpha.1", "alpha.beta", "alphabet", "beta", "rc", "rc.1", "rc.2"};
+  constexpr version_change changes[] = {version_change::major, version_change::minor, version_change::patch, version_change::premajor,
+                                        version_change::preminor, version_change::prepatch, version_change::prerelease};
+  for (const auto input : inputs) {
+    const auto v = from_string(input);
+    for (const auto tag : tags) {
+      for (const auto change : changes) {
+        CAPTURE(input);
+        CAPTURE(tag);
+        CAPTURE(change);
+        if (const auto result = inc(v, change, tag))
+          CHECK(v < *result);
+      }
+    }
   }
 }
 

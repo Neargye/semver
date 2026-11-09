@@ -122,6 +122,76 @@ TEST_CASE("satisfies with advanced range syntax") {
 }
 } // namespace
 
+namespace {
+template <typename I1, typename I2, typename I3>
+void check_satisfies_matches_contains(const version<I1, I2, I3>& v, std::string_view range) {
+  CAPTURE(range);
+  INFO("version: ", v.to_string());
+  const auto parsed = try_parse_range<I1, I2, I3>(range);
+  for (const auto policy : {prerelease_policy::exclude, prerelease_policy::include}) {
+    INFO("policy: ", policy == prerelease_policy::include ? "include" : "exclude");
+    CHECK(satisfies(v, range, policy) == (parsed && parsed->contains(v, policy)));
+  }
+}
+} // namespace
+
+TEST_CASE("satisfies checks the whole range without storing it") {
+  SUBCASE("branches after a match are still validated") {
+    const auto v = from_string("1.2.3");
+    REQUIRE(satisfies(v, "1.2.3"));
+    for (const auto range : {"1.2.3 || garbage", "1.2.3 || >=", "1.2.3 ||", "1.2.3 )", "1.2.3 || 1 - 2 3", "1.2.3 || !=1.2", "1.2.3 || 1.2+b", "1.2.3 || 1.2.3-"}) {
+      CAPTURE(range);
+      CHECK_FALSE(satisfies(v, range));
+      CHECK_FALSE(satisfies(v, range, prerelease_policy::include));
+    }
+  }
+
+  SUBCASE("a later bound outside the component types rejects the range") {
+    const version<std::uint8_t, std::uint8_t, std::uint8_t> v{1, 2, 3};
+    CHECK(satisfies(v, "1.2.3 || 255.255.255"));
+    CHECK_FALSE(satisfies(v, "1.2.3 || 256.0.0"));
+    CHECK_FALSE(satisfies(v, "1.2.3 || ^255"));
+    CHECK_FALSE(satisfies(v, "1.2.3 || 0.0.0 - 255.255.256"));
+  }
+
+  SUBCASE("a prerelease bound anywhere in its branch admits prereleases") {
+    const auto v = from_string("1.2.3-beta");
+    CHECK(satisfies(v, ">=1.0.0 <=1.2.3-rc"));
+    CHECK(satisfies(v, "<2 >=1.0.0 >=1.2.3-alpha"));
+    CHECK_FALSE(satisfies(v, "<2 || >=1.2.3-gamma"));
+    CHECK_FALSE(satisfies(v, "<2 !=1.2.3-x"));
+    CHECK_FALSE(satisfies(v, "<2 >=1.2.4-alpha"));
+    CHECK(satisfies(v, "<2 !=1.2.3-x", prerelease_policy::include));
+  }
+
+  SUBCASE("input limit, empty input, and embedded NUL") {
+    const auto v = from_string("1.2.3");
+    CHECK_FALSE(satisfies(v, ""));
+    CHECK_FALSE(satisfies(v, "  "));
+    CHECK(satisfies(v, std::string(SEMVER_MAX_INPUT_LENGTH - 1, ' ') + "*"));
+    CHECK_FALSE(satisfies(v, std::string(SEMVER_MAX_INPUT_LENGTH, ' ') + "*"));
+    CHECK_FALSE(satisfies(v, std::string_view{"1.2.3\0", 6}));
+  }
+
+  SUBCASE("agrees with parse and contains") {
+    const char* const ranges[] = {
+      "*", "1.2.3", "=1.2.3-alpha", "!=1.2.3", ">=1.2.3-alpha <2", "<1.2.3-0 || >=1.2.3", "^0.2.3", "^1.2.3-beta.2", "~1.2", "1.2",
+      ">1.2", "<=1.2", "1.2.3 - 2", "1.2.3-alpha - 1.2.3", "1.2 - 2.3.4-rc", ">=1.2.3-rc <1.2.3 || 1.2.3-alpha", ">*", "<0.0.0-0",
+      "^0.0.254", "255.255 - 255.255.255", ">=v1.2.3-alpha+build <v2", "1.2.3 || x.y", "1 2", "",
+    };
+    const char* const versions[] = {"0.0.0-0", "0.0.0", "0.0.254", "0.2.3-0", "0.2.3", "0.2.4-a", "1.2.2", "1.2.3-0", "1.2.3-alpha",
+      "1.2.3-beta.2", "1.2.3-rc", "1.2.3", "1.2.4-0", "1.3.0-0", "1.9.9", "2.0.0-0", "2.3.4-rc", "2.3.4", "255.255.255-0", "255.255.255"};
+    for (const auto range : ranges) {
+      for (const auto text : versions) {
+        check_satisfies_matches_contains(from_string(text), range);
+        version<std::uint8_t, std::uint16_t, std::uint8_t> narrow;
+        REQUIRE(parse(text, narrow));
+        check_satisfies_matches_contains(narrow, range);
+      }
+    }
+  }
+}
+
 TEST_CASE("prerelease_policy") {
   // Ranges exclude prereleases by default when no comparator targets a
   // prerelease with the same M.m.p tuple.
@@ -618,7 +688,11 @@ TEST_CASE("range utility candidates agree with bounded exhaustive search") {
     ">0.0.0 <0.0.1", ">0.0.0-0 <0.0.0", ">0.0.0-alpha <0.0.0-beta",
     ">=0.0.0 !=0.0.0 <0.0.2", ">=1 <3 !=2.0.0",
     "~0", "~1", "~1.2", "~1.2.3", "^0", "^0.0.3", "^0.2.3", "^1.2.3",
-    "0 || 2", ">=0 <1 || >=2 <3", ">4.4.4"
+    "0 || 2", ">=0 <1 || >=2 <3", ">4.4.4",
+    "1.x.x", ">=1.x", "<2.*", ">*", "<*", "<=*", "^*", "^0.x", "~1.2.x",
+    ">0", ">1", ">1.2", ">4.4", "<=0", "<=1", "<=1.2", "=0", "=1.2", ">1.x <=3",
+    "1.2.3 - 2", "0 - 0.0.0", "1 - 1.2.3-alpha", "0.0.0-alpha - 1", "* - 1.2", "4.4.4 - *", "2 - 1", "0 - 1 || 3 - 3.1",
+    "v1.2.3", ">=1.2.3-alpha+b", "v0 - v1.2.3+b"
   };
   constexpr std::array<std::string_view, 15> prereleases{{
     "", "0", "0.0", "0.0.0", "1", "1.0",
@@ -823,7 +897,7 @@ TEST_CASE("documented differences from node-semver") {
   SUBCASE("forms that node-semver accepts are rejected") {
     semver::range_set<> rs;
     REQUIRE(semver::parse("1.2.3", rs));
-    for (const auto text : {"", " ", "1.2.3 ||", "~=1.2", "> =1.2.3", "1.x.x", "*.*.*", "1.2+b", "1.2.3-alpha+build"}) {
+    for (const auto text : {"", " ", "1.2.3 ||", "~=1.2", "> =1.2.3", "~1.x.3", "1.x.x-alpha", "1.2+b", "1.x+b", "vx", "vv1.2.3"}) {
       CAPTURE(text);
       CHECK(semver::parse(text, rs).ec == std::errc::invalid_argument);
     }
@@ -839,6 +913,7 @@ TEST_CASE("documented differences from node-semver") {
     CHECK(range("^0.0.1").contains(ver("0.0.1-alpha"), include));
     CHECK_FALSE(range("~1.2").contains(ver("1.2.0-alpha"), include));
     CHECK_FALSE(range("~1").contains(ver("1.0.0-alpha"), include));
+    CHECK_FALSE(range("~1.2.x").contains(ver("1.2.0-alpha"), include));
   }
 
   SUBCASE("a wildcard branch does not absorb other branches") {
