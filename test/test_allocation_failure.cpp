@@ -82,7 +82,8 @@ void exercise(const char* name, Make make, Operation operation, Unchanged unchan
         require(threw, name, "bad_alloc was not propagated");
         require(observed == failure + 1, name, "wrong allocation failed");
         require(unchanged(output), name, "output changed after bad_alloc");
-        require(live_count == 0, name, "failed parse leaked temporary storage");
+        // At most one tag of the output keeps capacity reserved before the failure. Leaks are checked after it is destroyed.
+        require(live_count <= 1, name, "failed parse leaked temporary storage");
       }
     }
     require(live_count == 0, name, "destroyed output leaked storage");
@@ -129,7 +130,8 @@ int main() {
   const std::string tag(80, 'a');
   const std::string meta(80, 'b');
   const std::string text = "1.2.3-" + tag + "+" + meta;
-  const semver::version<> sentinel{7, 8, 9, meta, tag};
+  // Short sentinel tags: parsing must allocate, so every allocation failure is exercised.
+  const semver::version<> sentinel{7, 8, 9, "s", "k"};
   const auto original = sentinel.to_string();
   const auto make_version = [&] { return sentinel; };
   const auto unchanged_version = [&](const auto& v) { return v.to_string() == original; };
@@ -155,6 +157,18 @@ int main() {
     armed = false;
     require(calls == 0, current_case, "rejected input allocated");
     require(result.ec == std::errc::invalid_argument && result.ptr == malformed.data() + malformed.size() && unchanged_version(v), current_case, "wrong result");
+  }
+  // Reparsing into tags with enough capacity does not allocate. This also checks that assign within capacity does not
+  // reallocate, which keeps parse transactional when a reserve throws.
+  current_case = "reparse into reserved tags";
+  {
+    semver::version<> v{7, 8, 9, meta, tag};
+    calls = 0;
+    armed = true;
+    const bool parsed = semver::parse(text, v) && semver::from_chars(text.data(), text.data() + text.size(), v) && semver::parse("1.2.3", v);
+    armed = false;
+    require(calls == 0, current_case, "reparse allocated");
+    require(parsed && v.to_string() == "1.2.3", current_case, "wrong result");
   }
   current_case = "valid";
   {

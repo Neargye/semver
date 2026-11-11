@@ -54,8 +54,9 @@
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <functional>
-#include <iosfwd>
+#include <ostream>
 #include <limits>
 #include <optional>
 #include <stdexcept>
@@ -117,12 +118,19 @@
 
 #define SEMVER_HAS_CONSTEXPR SEMVER_HAS_CONSTEXPR_RANGES
 
-// Native MSVC and older GCC/libstdc++ have consteval return limitations.
-#if defined(__cpp_consteval) && __cpp_consteval >= 201811L && SEMVER_HAS_CONSTEXPR_CORE && (!defined(_MSC_VER) || defined(__clang__)) && !(defined(__GLIBCXX__) && !defined(__clang__) && (!defined(__GNUC__) || __GNUC__ < 14 || !defined(_GLIBCXX_RELEASE) || _GLIBCXX_RELEASE < 14))
-#  define SEMVER_HAS_CONSTEVAL_LITERAL 1
+// The _semver literal is always available. This flag tells whether it can be used in constant evaluation.
+#define SEMVER_HAS_CONSTEVAL_LITERAL SEMVER_HAS_CONSTEXPR_CORE
+
+// Error reporting. A user SEMVER_THROW(msg) replaces every throw: it receives a string literal and must not return.
+// Without exception support, or with SEMVER_NOEXCEPTION, errors call std::abort().
+#if defined(SEMVER_THROW)
+#  define SEMVER_DETAIL_RAISE(exception, msg) SEMVER_THROW(msg)
+#elif (defined(__cpp_exceptions) || defined(_CPPUNWIND)) && !defined(SEMVER_NOEXCEPTION)
+#  define SEMVER_DETAIL_RAISE(exception, msg) throw exception
 #else
-#  define SEMVER_HAS_CONSTEVAL_LITERAL 0
+#  define SEMVER_DETAIL_RAISE(exception, msg) std::abort()
 #endif
+#define SEMVER_DETAIL_THROW(type, msg) SEMVER_DETAIL_RAISE(type{msg}, msg)
 
 // Avoid system major/minor macros.
 #ifdef major
@@ -135,6 +143,73 @@
 namespace semver {
 
   inline constexpr std::size_t max_input_length = SEMVER_MAX_INPUT_LENGTH;
+
+  // Why a version or range text is invalid. Reported by diagnose() and diagnose_range().
+  enum class parse_error : std::uint8_t {
+    none,                // the text is valid
+    empty_input,         // empty text, or a range of whitespace only
+    input_too_long,      // longer than max_input_length
+    unexpected_end,      // the text ends where a component or term is required
+    invalid_character,   // a character that cannot appear at this position
+    leading_zero,        // a numeric component or numeric prerelease identifier with a leading zero
+    empty_identifier,    // an empty prerelease or build identifier
+    overflow,            // a number or range bound does not fit the component type
+    missing_whitespace,  // two range terms without whitespace between them
+    unsupported_term,    // != with a partial or wildcard version
+    invalid_hyphen_range // after "A - ": an upper end that is not a plain version, or another term in the branch
+  };
+
+  // Byte offset and reason of the first error that parsing reports.
+  struct parse_diagnostic {
+    std::size_t position = 0; // past the text when valid
+    parse_error reason = parse_error::none;
+
+    // True when the text is valid (unlike std::error_code, like a successful parse).
+    [[nodiscard]] explicit constexpr operator bool() const noexcept { return reason == parse_error::none; }
+
+    // The std::errc that parse() reports for this text.
+    [[nodiscard]] constexpr std::errc code() const noexcept {
+      switch (reason) {
+      case parse_error::none:
+        return std::errc{};
+      case parse_error::input_too_long:
+        return std::errc::value_too_large;
+      case parse_error::overflow:
+        return std::errc::result_out_of_range;
+      default:
+        return std::errc::invalid_argument;
+      }
+    }
+
+    [[nodiscard]] constexpr std::string_view message() const noexcept {
+      switch (reason) {
+      case parse_error::none:
+        return "valid";
+      case parse_error::empty_input:
+        return "empty input";
+      case parse_error::input_too_long:
+        return "input longer than max_input_length";
+      case parse_error::unexpected_end:
+        return "unexpected end of input";
+      case parse_error::invalid_character:
+        return "invalid character";
+      case parse_error::leading_zero:
+        return "leading zero in a numeric component or identifier";
+      case parse_error::empty_identifier:
+        return "empty prerelease or build identifier";
+      case parse_error::overflow:
+        return "number or range bound does not fit the component type";
+      case parse_error::missing_whitespace:
+        return "range terms must be separated by whitespace";
+      case parse_error::unsupported_term:
+        return "!= needs a complete version";
+      case parse_error::invalid_hyphen_range:
+        return "a hyphen range needs two plain versions and forms a whole || branch";
+      default:
+        return "unknown error";
+      }
+    }
+  };
 
   namespace detail {
 
@@ -227,6 +302,7 @@ namespace semver {
     struct tag_scan {
       std::size_t valid_end = 0; // end of the longest valid prefix of the tag
       std::size_t error = npos;  // first invalid identifier, npos if the tag ends at valid_end
+      parse_error reason = parse_error::none;
     };
 
     // Dot-separated identifiers starting at pos.
@@ -238,12 +314,14 @@ namespace semver {
           ++pos;
         if (pos == start) {
           result.error = start; // empty identifier (leading/trailing/double dot)
+          result.reason = parse_error::empty_identifier;
           return result;
         }
 
         if (reject_numeric_leading_zero && pos - start > 1 && text[start] == '0' && is_numeric_identifier(text.substr(start, pos - start))) {
           result.valid_end = start + 1; // Only the leading zero is a valid prefix.
           result.error = start;
+          result.reason = parse_error::leading_zero;
           return result;
         }
 
@@ -278,7 +356,15 @@ namespace semver {
       text_span build = {};       // valid part, without '+'
       std::size_t prefix_end = 0; // longest valid version prefix, 0 if none
       std::size_t error = npos;   // first syntax error, npos if the version ends at prefix_end
+      parse_error reason = parse_error::none;
     };
+
+    // A digit can follow a number only after a single 0, which ends the number.
+    constexpr parse_error unexpected_at(std::string_view text, std::size_t pos) noexcept {
+      if (pos >= text.size())
+        return parse_error::unexpected_end;
+      return is_digit(text[pos]) ? parse_error::leading_zero : parse_error::invalid_character;
+    }
 
     constexpr version_scan scan_version(std::string_view text) noexcept {
       version_scan result;
@@ -287,6 +373,7 @@ namespace semver {
         if (i > 0) {
           if (pos >= text.size() || text[pos] != '.') {
             result.error = pos; // also a digit after a leading zero
+            result.reason = unexpected_at(text, pos);
             return result;
           }
           ++pos;
@@ -295,6 +382,7 @@ namespace semver {
         result.core[i] = scan_number(text, pos);
         if (result.core[i].end == pos) {
           result.error = pos;
+          result.reason = unexpected_at(text, pos);
           return result;
         }
         result.components = i + 1;
@@ -310,6 +398,7 @@ namespace semver {
         }
         if (tag.error != npos) {
           result.error = tag.error;
+          result.reason = tag.reason;
           return result;
         }
         pos = tag.valid_end;
@@ -322,6 +411,7 @@ namespace semver {
           result.prefix_end = tag.valid_end;
         }
         result.error = tag.error;
+        result.reason = tag.reason;
       }
 
       return result;
@@ -389,7 +479,7 @@ namespace semver {
     constexpr R component_cast(T value) noexcept(is_nothrow_component_cast_v<R, T>) {
       if constexpr (!is_nothrow_component_cast_v<R, T>) {
         if (!number_in_range<R>(value))
-          throw std::out_of_range{"semver: version component out of range"};
+          SEMVER_DETAIL_THROW(std::out_of_range, "semver: version component out of range");
       }
       return static_cast<R>(value);
     }
@@ -417,9 +507,9 @@ namespace semver {
     template <typename T1, typename T2, typename T3, detail::enable_if_component_sources_t<T1, T2, T3> = 0>
     SEMVER_CONSTEXPR_CORE version(T1 major, T2 minor, T3 patch, std::string_view prerelease, std::string_view build = {}) : version(major, minor, patch) {
       if (!detail::validate_prerelease_tag(prerelease))
-        throw std::invalid_argument{"semver: invalid prerelease identifier"};
+        SEMVER_DETAIL_THROW(std::invalid_argument, "semver: invalid prerelease identifier");
       if (!detail::validate_build_metadata(build))
-        throw std::invalid_argument{"semver: invalid build metadata"};
+        SEMVER_DETAIL_THROW(std::invalid_argument, "semver: invalid build metadata");
 
       prerelease_tag_.assign(prerelease);
       build_metadata_.assign(build);
@@ -441,21 +531,21 @@ namespace semver {
     // Returns (major+1).0.0, clears qualifiers, and throws on overflow.
     [[nodiscard]] SEMVER_CONSTEXPR_CORE version<I1, I2, I3> bump_major() const {
       if (major_ == (std::numeric_limits<I1>::max)()) {
-        throw std::overflow_error{"semver: bump_major overflow"};
+        SEMVER_DETAIL_THROW(std::overflow_error, "semver: bump_major overflow");
       }
       return version<I1, I2, I3>{static_cast<I1>(major_ + I1{1}), I2{}, I3{}};
     }
     // Returns major.(minor+1).0, clears qualifiers, and throws on overflow.
     [[nodiscard]] SEMVER_CONSTEXPR_CORE version<I1, I2, I3> bump_minor() const {
       if (minor_ == (std::numeric_limits<I2>::max)()) {
-        throw std::overflow_error{"semver: bump_minor overflow"};
+        SEMVER_DETAIL_THROW(std::overflow_error, "semver: bump_minor overflow");
       }
       return version<I1, I2, I3>{major_, static_cast<I2>(minor_ + I2{1}), I3{}};
     }
     // Returns major.minor.(patch+1), clears qualifiers, and throws on overflow.
     [[nodiscard]] SEMVER_CONSTEXPR_CORE version<I1, I2, I3> bump_patch() const {
       if (patch_ == (std::numeric_limits<I3>::max)()) {
-        throw std::overflow_error{"semver: bump_patch overflow"};
+        SEMVER_DETAIL_THROW(std::overflow_error, "semver: bump_patch overflow");
       }
       return version<I1, I2, I3>{major_, minor_, static_cast<I3>(patch_ + I3{1})};
     }
@@ -731,12 +821,33 @@ class version_parser {
     return at;
   }
 
+  // Writes out without a temporary. Only the reserves throw, so out is unchanged on bad_alloc. Relies on assign
+  // within capacity not reallocating (libstdc++, libc++, MSVC STL, see test_allocation_failure.cpp). text may alias
+  // a tag of out: no reserve reallocates it then, and build is empty because a tag cannot contain '+'.
   template <typename I1, typename I2, typename I3>
-  static SEMVER_CONSTEXPR_CORE void assign_tags(std::string_view text, const version_scan& scan, version<I1, I2, I3>& out) {
-    if (scan.prerelease.last != scan.prerelease.first)
-      out.prerelease_tag_.assign(slice(text, scan.prerelease));
-    if (scan.build.last != scan.build.first)
-      out.build_metadata_.assign(slice(text, scan.build));
+  static SEMVER_CONSTEXPR_CORE void commit(std::string_view text, const version_scan& scan, I1 major, I2 minor, I3 patch, version<I1, I2, I3>& out) {
+    const auto prerelease = slice(text, scan.prerelease);
+    const auto build = slice(text, scan.build);
+    if (out.prerelease_tag_.capacity() < prerelease.size())
+      out.prerelease_tag_.reserve(prerelease.size());
+    if (out.build_metadata_.capacity() < build.size())
+      out.build_metadata_.reserve(build.size());
+    if (prerelease.empty())
+      out.prerelease_tag_.clear();
+    else
+      out.prerelease_tag_.assign(prerelease.data(), prerelease.size());
+    if (build.empty())
+      out.build_metadata_.clear();
+    else
+      out.build_metadata_.assign(build.data(), build.size());
+    out.major_ = major;
+    out.minor_ = minor;
+    out.patch_ = patch;
+  }
+
+  SEMVER_CONSTEXPR_CORE from_chars_result fail(std::size_t offset, parse_error why) noexcept {
+    reason = why;
+    return failure(stream.ptr_at(stream.position() + offset), why == parse_error::overflow ? std::errc::result_out_of_range : std::errc::invalid_argument);
   }
 
   // Defined before its callers: Clang cannot constant-evaluate a function template defined after its first use.
@@ -745,12 +856,12 @@ class version_parser {
     const auto rest = stream.rest();
     const auto number = scan_number(rest, 0);
     if (number.end == 0)
-      return failure(stream.ptr());
+      return fail(0, unexpected_at(rest, 0));
     if (number.end < rest.size() && is_digit(rest[number.end]))
-      return failure(stream.ptr_at(stream.position() + number.end)); // leading zero in numeric version component
+      return fail(number.end, parse_error::leading_zero);
 
     if (const auto at = convert_number(number, out); at != npos)
-      return failure(stream.ptr_at(stream.position() + at), std::errc::result_out_of_range);
+      return fail(at, parse_error::overflow);
 
     stream.skip(number.end);
     return success(stream.ptr());
@@ -758,6 +869,9 @@ class version_parser {
 
 public:
   explicit SEMVER_CONSTEXPR_CORE version_parser(cursor& input) noexcept : stream{input} {}
+
+  // Why the last failed parse_partial failed.
+  parse_error reason = parse_error::none;
 
   // Same result as a full parse, without building a version.
   template <typename I1, typename I2, typename I3>
@@ -769,17 +883,44 @@ public:
     return scan.error == npos && scan.prefix_end == text.size() && convert_core(scan, major, minor, patch) == npos;
   }
 
+  // The error of a full parse: same checks in the same order, so the position is the one parse reports.
+  template <typename I1, typename I2, typename I3>
+  static SEMVER_CONSTEXPR_CORE parse_diagnostic diagnose(std::string_view text) noexcept {
+    if (text.size() > SEMVER_MAX_INPUT_LENGTH)
+      return {0, parse_error::input_too_long};
+    if (text.empty())
+      return {0, parse_error::empty_input};
+
+    const auto scan = scan_version(text);
+    I1 major{};
+    I2 minor{};
+    I3 patch{};
+    if (const auto at = convert_core(scan, major, minor, patch); at != npos)
+      return {at, parse_error::overflow};
+    if (scan.error != npos)
+      return {scan.error, scan.reason};
+    if (scan.prefix_end != text.size())
+      return {scan.prefix_end, unexpected_at(text, scan.prefix_end)};
+
+    return {text.size(), parse_error::none};
+  }
+
   template <typename I1, typename I2, typename I3>
   SEMVER_CONSTEXPR_CORE from_chars_result parse(version<I1, I2, I3>& out) {
     const auto base = stream.position();
     const auto rest = stream.rest();
     const auto scan = scan_version(rest);
-    if (const auto at = convert_core(scan, out.major_, out.minor_, out.patch_); at != npos)
+    I1 major{};
+    I2 minor{};
+    I3 patch{};
+    if (const auto at = convert_core(scan, major, minor, patch); at != npos)
       return failure(stream.ptr_at(base + at), std::errc::result_out_of_range);
     if (scan.error != npos)
       return failure(stream.ptr_at(base + scan.error));
+    if (scan.prefix_end != rest.size())
+      return failure(stream.ptr_at(base + scan.prefix_end));
 
-    assign_tags(rest, scan, out);
+    commit(rest, scan, major, minor, patch, out);
     stream.skip(scan.prefix_end);
     return success(stream.ptr());
   }
@@ -791,10 +932,13 @@ public:
     const auto scan = scan_version(rest);
     if (scan.prefix_end == 0)
       return failure(stream.ptr());
-    if (convert_core(scan, out.major_, out.minor_, out.patch_) != npos)
+    I1 major{};
+    I2 minor{};
+    I3 patch{};
+    if (convert_core(scan, major, minor, patch) != npos)
       return failure(stream.ptr_at(stream.position() + scan.prefix_end), std::errc::result_out_of_range);
 
-    assign_tags(rest, scan, out);
+    commit(rest, scan, major, minor, patch, out);
     stream.skip(scan.prefix_end);
     return success(stream.ptr());
   }
@@ -819,7 +963,7 @@ public:
       const auto rest = stream.rest();
       const auto tag = scan_tag(rest, 0, true);
       if (tag.error != npos)
-        return failure(stream.ptr_at(stream.position() + tag.error));
+        return fail(tag.error, tag.reason);
 
       out.prerelease = rest.substr(0, tag.valid_end);
       stream.skip(tag.valid_end);
@@ -829,7 +973,7 @@ public:
     if (stream.consume('+')) {
       const auto tag = scan_tag(stream.rest(), 0, false);
       if (tag.error != npos)
-        return failure(stream.ptr_at(stream.position() + tag.error));
+        return fail(tag.error, tag.reason);
 
       stream.skip(tag.valid_end);
     }
@@ -947,7 +1091,11 @@ template <typename L1, typename L2, typename L3, typename R1, typename R2, typen
 // Strict full-input parse. output is unchanged on failure.
 template <typename I1, typename I2, typename I3>
 [[nodiscard]] SEMVER_CONSTEXPR_CORE from_chars_result parse(std::string_view str, version<I1, I2, I3>& output) {
-  return detail::parse_full<detail::version_parser>(str, output);
+  if (str.size() > SEMVER_MAX_INPUT_LENGTH)
+    return detail::failure(str.data(), std::errc::value_too_large);
+
+  detail::cursor input{str};
+  return detail::version_parser{input}.parse(output);
 }
 
 // Parses the longest valid prefix, like std::from_chars.
@@ -961,16 +1109,18 @@ template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
     return detail::failure(first, std::errc::value_too_large);
 
   detail::cursor input{std::string_view{first, len}};
-  version<I1, I2, I3> tmp;
-  const auto res = detail::version_parser{input}.parse_prefix(tmp);
-  if (res)
-    swap(v, tmp);
-  return res;
+  return detail::version_parser{input}.parse_prefix(v);
 }
 
 template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
 [[nodiscard]] SEMVER_CONSTEXPR_CORE bool valid(std::string_view str) {
   return str.size() <= SEMVER_MAX_INPUT_LENGTH && detail::version_parser::valid<I1, I2, I3>(str);
+}
+
+// Why parse(str, version<I1, I2, I3>&) fails, at the position parse reports. Does not allocate.
+template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
+[[nodiscard]] SEMVER_CONSTEXPR_CORE parse_diagnostic diagnose(std::string_view str) noexcept {
+  return detail::version_parser::diagnose<I1, I2, I3>(str);
 }
 
 // Zero-allocation serialization following std::to_chars conventions.
@@ -1025,7 +1175,7 @@ template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
 [[nodiscard]] SEMVER_CONSTEXPR_CORE version<I1, I2, I3> from_string(std::string_view str) {
   version<I1, I2, I3> v;
   if (const auto res = parse(str, v); !res)
-    throw std::system_error(std::make_error_code(res.ec), std::string{str});
+    SEMVER_DETAIL_RAISE((std::system_error{std::make_error_code(res.ec), std::string{str}}), "semver: invalid version");
 
   return v;
 }
@@ -1212,8 +1362,12 @@ namespace detail {
     }
   };
 
-  // Receives expanded comparators and checks one version against them without storing them.
-  // Same result as comparator_set::contains on the comparators comparator_builder would store.
+  // Drops expanded comparators: the range is only validated.
+  struct comparator_sink {
+    constexpr void operator()(std::uint64_t, std::uint64_t, std::uint64_t, std::string_view, range_operator, bool) const noexcept {}
+  };
+
+  // Checks one version against expanded comparators without storing them, as comparator_set::contains would.
   template <typename J1, typename J2, typename J3>
   struct branch_matcher {
     const version<J1, J2, J3>& value;
@@ -1638,49 +1792,65 @@ namespace detail {
   public:
     explicit SEMVER_CONSTEXPR_RANGES range_parser(cursor& input) noexcept : stream(input) {}
 
+    // Why the last failed parse, match, or validate failed.
+    parse_error reason = parse_error::none;
+
     template <typename I1, typename I2, typename I3>
     SEMVER_CONSTEXPR_RANGES from_chars_result parse(range_set<I1, I2, I3>& out) {
-      skip_whitespaces();
-      if (stream.at_end())
-        return failure(stream.ptr());
-
-      do {
+      return parse_branches([&]() {
         detail::comparator_set<I1, I2, I3> branch;
         comparator_builder<I1, I2, I3> builder{branch.comparators_};
-        if (const auto res = parse_branch<I1, I2, I3>(builder); !res)
-          return res;
-
-        out.branches.push_back(std::move(branch));
-        skip_whitespaces();
-
-      } while (stream.consume("||"));
-
-      return success(stream.ptr());
+        const auto res = parse_branch<I1, I2, I3>(builder);
+        if (res)
+          out.branches.push_back(std::move(branch));
+        return res;
+      });
     }
 
-    // Same grammar and errors as parse, but checks v per branch instead of storing comparators.
-    // Every branch is parsed after a match, so invalid text never satisfies.
+    // parse grammar and errors, matching v per branch. All branches are parsed, so invalid text never satisfies.
     template <typename I1, typename I2, typename I3, typename J1, typename J2, typename J3>
     SEMVER_CONSTEXPR_RANGES from_chars_result match(const version<J1, J2, J3>& v, prerelease_policy policy, bool& matched) {
-      skip_whitespaces();
-      if (stream.at_end())
-        return failure(stream.ptr());
-
-      do {
+      return parse_branches([&]() {
         branch_matcher<J1, J2, J3> matcher{v, policy};
-        if (const auto res = parse_branch<I1, I2, I3>(matcher); !res)
-          return res;
+        const auto res = parse_branch<I1, I2, I3>(matcher);
+        matched = matched || (res && matcher.result());
+        return res;
+      });
+    }
 
-        matched = matched || matcher.result();
-        skip_whitespaces();
-
-      } while (stream.consume("||"));
-
-      return success(stream.ptr());
+    // Same grammar and errors as parse, without storing comparators.
+    template <typename I1, typename I2, typename I3>
+    SEMVER_CONSTEXPR_RANGES from_chars_result validate() {
+      return parse_branches([&]() {
+        comparator_sink sink;
+        return parse_branch<I1, I2, I3>(sink);
+      });
     }
 
   private:
     cursor& stream;
+
+    SEMVER_CONSTEXPR_RANGES from_chars_result fail(const char* at, parse_error why) noexcept {
+      reason = why;
+      return failure(at, why == parse_error::overflow ? std::errc::result_out_of_range : std::errc::invalid_argument);
+    }
+
+    // OR branches. parse_one parses a branch at the stream position.
+    template <typename ParseOne>
+    SEMVER_CONSTEXPR_RANGES from_chars_result parse_branches(ParseOne&& parse_one) {
+      skip_whitespaces();
+      if (stream.at_end())
+        return fail(stream.ptr(), parse_error::empty_input);
+
+      do {
+        if (const auto res = parse_one(); !res)
+          return res;
+
+        skip_whitespaces();
+      } while (stream.consume("||"));
+
+      return success(stream.ptr());
+    }
 
     SEMVER_CONSTEXPR_RANGES bool can_start_term() const noexcept {
       if (!stream.has())
@@ -1738,11 +1908,13 @@ namespace detail {
         stream.advance();
 
       version_parser parser{stream};
-      if (const auto result = parser.parse_partial(term.operand); !result)
+      if (const auto result = parser.parse_partial(term.operand); !result) {
+        reason = parser.reason;
         return result;
+      }
 
       if (!supported_term(term))
-        return failure(term.version_start);
+        return fail(term.version_start, parse_error::unsupported_term);
 
       return success(stream.ptr());
     }
@@ -1761,21 +1933,21 @@ namespace detail {
     SEMVER_CONSTEXPR_RANGES from_chars_result parse_hyphen(range_term& lower, Emit& emit) {
       lower.kind = term_kind::hyphen_lower;
       if (!expand_term<I1, I2, I3>(lower, emit))
-        return failure(lower.first, std::errc::result_out_of_range);
+        return fail(lower.first, parse_error::overflow);
 
       range_term upper;
       if (const auto result = read_term(upper); !result)
         return result;
       if (upper.kind != term_kind::bare)
-        return failure(upper.first);
+        return fail(upper.first, parse_error::invalid_hyphen_range);
 
       upper.kind = term_kind::hyphen_upper;
       if (!expand_term<I1, I2, I3>(upper, emit))
-        return failure(upper.first, std::errc::result_out_of_range);
+        return fail(upper.first, parse_error::overflow);
 
       skip_whitespaces();
       if (can_start_term())
-        return failure(stream.ptr());
+        return fail(stream.ptr(), parse_error::invalid_hyphen_range);
 
       return success(stream.ptr());
     }
@@ -1794,10 +1966,10 @@ namespace detail {
         first_term = false;
 
         if (!expand_term<I1, I2, I3>(term, emit))
-          return failure(term.first, std::errc::result_out_of_range);
+          return fail(term.first, parse_error::overflow);
 
         if (can_start_term() && !has_separator)
-          return failure(stream.ptr());
+          return fail(stream.ptr(), parse_error::missing_whitespace);
       } while (can_start_term());
 
       return success(stream.ptr());
@@ -1898,6 +2070,25 @@ template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
     return rs;
 
   return std::nullopt;
+}
+
+// Why parse(str, range_set<I1, I2, I3>&) fails, at the position parse reports. Does not allocate.
+template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
+[[nodiscard]] SEMVER_CONSTEXPR_RANGES parse_diagnostic diagnose_range(std::string_view str) noexcept {
+  if (str.size() > SEMVER_MAX_INPUT_LENGTH)
+    return {0, parse_error::input_too_long};
+  if (str.empty())
+    return {0, parse_error::empty_input};
+
+  detail::cursor input{str};
+  detail::range_parser parser{input};
+  const auto result = parser.validate<I1, I2, I3>();
+  if (!result)
+    return {static_cast<std::size_t>(result.ptr - str.data()), parser.reason};
+  if (!input.at_end())
+    return {input.position(), parse_error::invalid_character};
+
+  return {str.size(), parse_error::none};
 }
 
 // Same as parsing range_str into range_set<I1, I2, I3> and calling contains, but without storing the range or allocating.
@@ -2119,22 +2310,21 @@ template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
 
 inline const version<> library_version{SEMVER_VERSION_MAJOR, SEMVER_VERSION_MINOR, SEMVER_VERSION_PATCH};
 
-#if SEMVER_HAS_CONSTEVAL_LITERAL
 namespace literals {
-  consteval version<> operator""_semver(const char* str, std::size_t len) {
+  // An invalid literal fails constant evaluation, and at run time it throws std::invalid_argument.
+  [[nodiscard]] SEMVER_CONSTEXPR_CORE version<> operator""_semver(const char* str, std::size_t len) {
     version<> v;
-    const auto result = parse(std::string_view{str, len}, v);
-    if (!result) {
-      throw "invalid semver literal";
-    }
+    if (!parse(std::string_view{str, len}, v))
+      SEMVER_DETAIL_THROW(std::invalid_argument, "semver: invalid semver literal");
     return v;
   }
 } // namespace literals
-#endif
 
 } // namespace semver
 
 // Keep only the public feature flags.
+#undef SEMVER_DETAIL_THROW
+#undef SEMVER_DETAIL_RAISE
 #undef SEMVER_CONSTEXPR_CORE
 #undef SEMVER_CONSTEXPR_OPTIONAL
 #undef SEMVER_CONSTEXPR_RANGES

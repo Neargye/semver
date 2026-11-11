@@ -21,6 +21,18 @@ static_assert([] {
   return result && result.ptr == text + 10 && v.patch() == 3;
 }());
 static_assert(valid("1.0.0-alpha+001") && !valid("01.0.0"));
+// Reparsing into long tags, a tag of the output as input, and an unchanged output after failure.
+static_assert([] {
+  version<> v{4, 5, 6, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "1.2.3-rc.1"};
+  if (!parse(v.build_metadata(), v) || v.major() != 1 || v.prerelease_tag() != "rc.1" || !v.build_metadata().empty())
+    return false;
+  if (parse("01.2.3", v) || v.patch() != 3 || v.prerelease_tag() != "rc.1")
+    return false;
+  version<> w{4, 5, 6, "1.2.3-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "keep"};
+  const auto text = w.prerelease_tag();
+  const auto result = from_chars(text.data(), text.data() + text.size(), w);
+  return result && w.minor() == 2 && w.prerelease_tag() == "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" && w.build_metadata().empty();
+}());
 #endif
 
 TEST_CASE("constexpr first use: parse and from_chars") {

@@ -5,11 +5,13 @@
 #include <doctest.h>
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <forward_list>
 #include <limits>
 #include <ostream>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 #include <semver.hpp>
@@ -1261,4 +1263,59 @@ TEST_CASE("range diagnostics distinguish literal and generated overflow") {
     REQUIRE(minimum);
     CHECK(minimum->to_string() == "9.9.9");
   }
+}
+
+TEST_CASE("diagnose_range reports the position and reason of parse errors") {
+  struct row {
+    std::string_view input;
+    semver::parse_error reason;
+    std::size_t position;
+  };
+  using semver::parse_error;
+  constexpr row cases[] = {
+    {"", parse_error::empty_input, 0},
+    {"   ", parse_error::empty_input, 3},
+    {"1 ||", parse_error::unexpected_end, 4},
+    {"1 || ", parse_error::unexpected_end, 5},
+    {">=", parse_error::unexpected_end, 2},
+    {"1.2.", parse_error::unexpected_end, 4},
+    {"1.2.3 )", parse_error::invalid_character, 6},
+    {"1 | 2", parse_error::invalid_character, 2},
+    {">=1.2+b", parse_error::invalid_character, 5},
+    {"vx", parse_error::invalid_character, 0},
+    {"1.2.3>=1", parse_error::missing_whitespace, 5},
+    {"!=1.2", parse_error::unsupported_term, 2},
+    {"!= 1.x", parse_error::unsupported_term, 3},
+    {"1 - >=2", parse_error::invalid_hyphen_range, 4},
+    {"1 - 2 3", parse_error::invalid_hyphen_range, 6},
+    {">=01", parse_error::leading_zero, 3},
+    {">=1.2.3-01", parse_error::leading_zero, 8},
+    {"1.2.3-a..b", parse_error::empty_identifier, 8},
+    {"1.2.3+", parse_error::empty_identifier, 6},
+    {"1 || >=256.0.0", parse_error::overflow, 5},
+    {"1 || ^255.0.0", parse_error::overflow, 5},
+    {"0 - 255.255.256", parse_error::overflow, 4},
+    {">=18446744073709551616", parse_error::overflow, 21},
+    {"^1.2 || 3", parse_error::none, 9},
+  };
+  for (const auto& c : cases) {
+    CAPTURE(c.input);
+    const auto diagnostic = semver::diagnose_range<std::uint8_t>(c.input);
+    CHECK(diagnostic.reason == c.reason);
+    CHECK(diagnostic.position == c.position);
+    CHECK(static_cast<bool>(diagnostic) == (c.reason == parse_error::none));
+
+    semver::range_set<std::uint8_t> range;
+    const auto result = semver::parse(c.input, range);
+    CHECK(diagnostic.code() == result.ec);
+    if (!result && !c.input.empty())
+      CHECK(result.ptr == c.input.data() + diagnostic.position);
+  }
+
+  CHECK(semver::diagnose_range("1 || ^255.0.0"));
+  const std::string long_range(semver::max_input_length + 1, ' ');
+  CHECK(semver::diagnose_range(long_range).reason == parse_error::input_too_long);
+  CHECK(semver::diagnose_range(long_range).position == 0);
+  CHECK(semver::diagnose_range(std::string_view{"1.2.3\0", 6}).reason == parse_error::invalid_character);
+  CHECK(semver::diagnose_range(std::string_view{"1.2.3\0", 6}).position == 5);
 }

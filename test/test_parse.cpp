@@ -3,12 +3,17 @@
 // Copyright (c) 2018 - 2026 Daniil Goncharov <neargye@gmail.com>.
 
 #include <doctest.h>
+#include <algorithm>
 #include <array>
+#include <cstddef>
+#include <cstdint>
 #include <ostream>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <type_traits>
+#include <vector>
 #include <semver.hpp>
 
 using namespace semver;
@@ -1011,6 +1016,75 @@ TEST_CASE("parse() leaves output unchanged on failure") {
   }
 }
 
+TEST_CASE("parse replaces every part of a filled output") {
+  version<> v{7, 8, 9, "sentinel", "keep"};
+  REQUIRE(parse("1.2.3", v));
+  CHECK(v.to_string() == "1.2.3");
+  REQUIRE(parse("1.2.3-rc.1+exp", v));
+  CHECK(v.to_string() == "1.2.3-rc.1+exp");
+  const std::string_view text = "4.5.6+b";
+  REQUIRE(from_chars(text.data(), text.data() + text.size(), v));
+  CHECK(v.to_string() == "4.5.6+b");
+  REQUIRE(from_chars(text.data(), text.data() + 5, v));
+  CHECK(v.to_string() == "4.5.6");
+}
+
+TEST_CASE("parse input may be a tag of the output") {
+  // A prerelease or build tag is itself a valid input only when it looks like a version, as in these rows.
+  struct row {
+    std::string_view prerelease;
+    std::string_view build;
+    bool from_prerelease;
+    std::string_view expected;
+  };
+  constexpr row cases[] = {
+    {"1.2.3-a.b", "x", true, "1.2.3-a.b"},
+    {"1.2.3-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "", true, "1.2.3-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+    {"rc", "1.2.3-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", false, "1.2.3-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+    {"", "1.2.3", false, "1.2.3"},
+  };
+  for (const auto& c : cases) {
+    CAPTURE(c.prerelease);
+    CAPTURE(c.build);
+    version<> strict{4, 5, 6, c.prerelease, c.build};
+    const auto strict_text = c.from_prerelease ? strict.prerelease_tag() : strict.build_metadata();
+    const auto parsed = parse(strict_text, strict);
+    CHECK(parsed.ec == std::errc{});
+    CHECK(parsed.ptr == strict_text.data() + strict_text.size());
+    CHECK(strict.to_string() == c.expected);
+
+    version<> prefix{4, 5, 6, c.prerelease, c.build};
+    const auto prefix_text = c.from_prerelease ? prefix.prerelease_tag() : prefix.build_metadata();
+    const auto result = from_chars(prefix_text.data(), prefix_text.data() + prefix_text.size(), prefix);
+    CHECK(result.ec == std::errc{});
+    CHECK(result.ptr == prefix_text.data() + prefix_text.size());
+    CHECK(prefix.to_string() == c.expected);
+  }
+
+  SUBCASE("an invalid tag leaves the output unchanged") {
+    version<> leading_zero{4, 5, 6, "rc", "01.2.3"};
+    const auto zero_text = leading_zero.build_metadata();
+    const auto parsed = parse(zero_text, leading_zero);
+    CHECK(parsed.ec == std::errc::invalid_argument);
+    CHECK(parsed.ptr == zero_text.data() + 1);
+    CHECK(leading_zero.to_string() == "4.5.6-rc+01.2.3");
+    const auto prefix = from_chars(zero_text.data(), zero_text.data() + zero_text.size(), leading_zero);
+    CHECK(prefix.ec == std::errc::invalid_argument);
+    CHECK(leading_zero.to_string() == "4.5.6-rc+01.2.3");
+
+    version<> extra{4, 5, 6, "rc", "1.2.3.4"};
+    const auto extra_text = extra.build_metadata();
+    const auto strict = parse(extra_text, extra);
+    CHECK(strict.ec == std::errc::invalid_argument);
+    CHECK(strict.ptr == extra_text.data() + 5);
+    CHECK(extra.to_string() == "4.5.6-rc+1.2.3.4");
+    const auto longest = from_chars(extra_text.data(), extra_text.data() + extra_text.size(), extra);
+    CHECK(longest.ec == std::errc{});
+    CHECK(longest.ptr == extra_text.data() + 5);
+    CHECK(extra.to_string() == "1.2.3");
+  }
+}
+
 TEST_CASE("strict and prefix parsing keep their distinct error positions") {
   struct row {
     std::string_view input;
@@ -1039,4 +1113,73 @@ TEST_CASE("strict and prefix parsing keep their distinct error positions") {
     CHECK(result.ptr == c.input.data() + c.prefix_offset);
     CHECK(prefix.to_string() == (c.prefix_error == std::errc{} ? c.prefix_text : "7.8.9-sentinel+keep"));
   }
+}
+
+TEST_CASE("diagnose reports the position and reason of parse errors") {
+  struct row {
+    std::string_view input;
+    semver::parse_error reason;
+    std::size_t position;
+  };
+  using semver::parse_error;
+  constexpr row cases[] = {
+    {"", parse_error::empty_input, 0},
+    {"1.2", parse_error::unexpected_end, 3},
+    {"1.2.", parse_error::unexpected_end, 4},
+    {"1.2.x", parse_error::invalid_character, 4},
+    {"1.2.3.4", parse_error::invalid_character, 5},
+    {"v1.2.3", parse_error::invalid_character, 0},
+    {"1.2.3 ", parse_error::invalid_character, 5},
+    {"01.2.3", parse_error::leading_zero, 1},
+    {"1.2.03", parse_error::leading_zero, 5},
+    {"1.2.3-01", parse_error::leading_zero, 6},
+    {"1.2.3-", parse_error::empty_identifier, 6},
+    {"1.2.3-a.", parse_error::empty_identifier, 8},
+    {"1.2.3+b..c", parse_error::empty_identifier, 8},
+    {"256.0.0", parse_error::overflow, 2},
+    {"1.65536.0", parse_error::overflow, 6},
+    {"1.2.18446744073709551616", parse_error::overflow, 23},
+    {"256.0.0-01", parse_error::overflow, 2},
+    {"1.2.3-rc.1+build.5", parse_error::none, 18},
+  };
+  for (const auto& c : cases) {
+    CAPTURE(c.input);
+    const auto diagnostic = semver::diagnose<std::uint8_t, std::uint16_t, std::uint64_t>(c.input);
+    CHECK(diagnostic.reason == c.reason);
+    CHECK(diagnostic.position == c.position);
+    CHECK(static_cast<bool>(diagnostic) == (c.reason == parse_error::none));
+
+    semver::version<std::uint8_t, std::uint16_t, std::uint64_t> v;
+    const auto result = semver::parse(c.input, v);
+    CHECK(diagnostic.code() == result.ec);
+    if (!result && !c.input.empty())
+      CHECK(result.ptr == c.input.data() + diagnostic.position);
+  }
+
+  CHECK(semver::diagnose("256.0.0"));
+  const std::string long_version = "1.2.3-" + std::string(semver::max_input_length, 'a');
+  CHECK(semver::diagnose(long_version).reason == parse_error::input_too_long);
+  CHECK(semver::diagnose(long_version).position == 0);
+}
+
+TEST_CASE("parse_diagnostic messages and error codes") {
+  using semver::parse_error;
+  const parse_error reasons[] = {parse_error::none, parse_error::empty_input, parse_error::input_too_long, parse_error::unexpected_end,
+    parse_error::invalid_character, parse_error::leading_zero, parse_error::empty_identifier, parse_error::overflow,
+    parse_error::missing_whitespace, parse_error::unsupported_term, parse_error::invalid_hyphen_range};
+  std::vector<std::string_view> messages;
+  for (const auto reason : reasons) {
+    const semver::parse_diagnostic diagnostic{0, reason};
+    CAPTURE(diagnostic.message());
+    CHECK_FALSE(diagnostic.message().empty());
+    CHECK(std::find(messages.begin(), messages.end(), diagnostic.message()) == messages.end());
+    messages.push_back(diagnostic.message());
+    const auto expected = reason == parse_error::none ? std::errc{}
+      : reason == parse_error::input_too_long ? std::errc::value_too_large
+      : reason == parse_error::overflow ? std::errc::result_out_of_range
+      : std::errc::invalid_argument;
+    CHECK(diagnostic.code() == expected);
+  }
+  CHECK(semver::parse_diagnostic{}.message() == "valid");
+  CHECK(static_cast<bool>(semver::parse_diagnostic{}));
 }

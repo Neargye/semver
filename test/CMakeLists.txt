@@ -14,6 +14,7 @@ set(SOURCES
 set(CONSTEXPR_SOURCES
     constexpr/range.cpp
     constexpr/range_text.cpp
+    constexpr/diagnose.cpp
     constexpr/parse.cpp
     constexpr/queries.cpp
     constexpr/inc.cpp
@@ -142,6 +143,27 @@ if(SEMVER_MSVC_FRONTEND)
 endif()
 add_test(NAME ${PROJECT_NAME}-allocation-failure.t COMMAND ${PROJECT_NAME}-allocation-failure.t)
 
+# Error reporting without exceptions: the default std::abort() path, a SEMVER_THROW(msg) handler, and
+# SEMVER_NOEXCEPTION with exceptions enabled.
+if(SEMVER_MSVC_FRONTEND)
+    set(NO_EXCEPTIONS_OPTIONS /EHs-c- /D_HAS_EXCEPTIONS=0)
+else()
+    set(NO_EXCEPTIONS_OPTIONS -fno-exceptions)
+endif()
+function(make_no_exceptions_test variant std)
+    set(target ${PROJECT_NAME}-${variant}-cpp${std}.t)
+    add_executable(${target} test_no_exceptions.cpp)
+    setup_test_target(${target} ${std})
+    target_compile_definitions(${target} PRIVATE ${ARGN})
+    if(NOT variant STREQUAL "noexception-macro")
+        target_compile_options(${target} PRIVATE ${NO_EXCEPTIONS_OPTIONS})
+    endif()
+    add_test(NAME ${target} COMMAND ${target})
+endfunction()
+make_no_exceptions_test(no-exceptions 17)
+make_no_exceptions_test(throw-hook 17 SEMVER_TEST_THROW_HOOK)
+make_no_exceptions_test(noexception-macro 17 SEMVER_NOEXCEPTION)
+
 make_compile_fail_test(bool-component 1 "semver: I1 must be an unsigned integral type")
 make_compile_fail_test(signed-component 2 "semver: I1 must be an unsigned integral type")
 make_compile_fail_test(cv-component 3 "semver: I1 must be an unsigned integral type")
@@ -160,21 +182,25 @@ if("cxx_std_20" IN_LIST CMAKE_CXX_COMPILE_FEATURES)
     endif()
 endif()
 
-set(SEMVER_TEST_STANDARDS)
+set(SEMVER_TEST_LATEST_STANDARD "")
 foreach(std IN ITEMS 20 23 26)
     if("cxx_std_${std}" IN_LIST CMAKE_CXX_COMPILE_FEATURES)
-        list(APPEND SEMVER_TEST_STANDARDS ${std})
+        make_test(${PROJECT_NAME}-cpp${std}.t ${std} SOURCES ${SOURCES})
+        make_test(${PROJECT_NAME}-constexpr-cpp${std}.t ${std} SOURCES ${CONSTEXPR_SOURCES})
+        set(SEMVER_TEST_LATEST_STANDARD ${std})
     endif()
 endforeach()
 
-foreach(std IN LISTS SEMVER_TEST_STANDARDS)
-    make_test(${PROJECT_NAME}-cpp${std}.t ${std} SOURCES ${SOURCES})
-    make_test(${PROJECT_NAME}-constexpr-cpp${std}.t ${std} SOURCES ${CONSTEXPR_SOURCES})
-endforeach()
-
-if(SEMVER_TEST_STANDARDS)
-    list(GET SEMVER_TEST_STANDARDS -1 SEMVER_TEST_LATEST_STANDARD)
+if(SEMVER_TEST_LATEST_STANDARD)
     make_standalone_test(${PROJECT_NAME}-standalone-cpp${SEMVER_TEST_LATEST_STANDARD}.t ${SEMVER_TEST_LATEST_STANDARD})
+    if(SEMVER_MSVC_FRONTEND AND CMAKE_CXX_COMPILER_ID STREQUAL "MSVC" AND MSVC_VERSION GREATER_EQUAL 1940)
+        expect_constexpr_flags(${PROJECT_NAME}-standalone-cpp${SEMVER_TEST_LATEST_STANDARD}.t 1 1 1)
+    elseif(SEMVER_MSVC_FRONTEND AND (CMAKE_CXX_COMPILER_ID MATCHES "Clang" OR MSVC_VERSION LESS 1930))
+        # clang-cl and MSVC 2019.
+        expect_constexpr_flags(${PROJECT_NAME}-standalone-cpp${SEMVER_TEST_LATEST_STANDARD}.t 1 0 0)
+    endif()
+    make_no_exceptions_test(no-exceptions ${SEMVER_TEST_LATEST_STANDARD})
+    make_no_exceptions_test(throw-hook ${SEMVER_TEST_LATEST_STANDARD} SEMVER_TEST_THROW_HOOK)
 endif()
 
 # CMake 3.28/3.29 do not know C++26 for every compiler that accepts it.

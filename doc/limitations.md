@@ -29,6 +29,12 @@ Use the same configuration, language standard, standard library mode (including 
 
 Prerelease and build metadata count toward the same input limit.
 
+## Exceptions
+
+Constructors, bump operations, `from_string`, and the `_semver` literal report errors with exceptions by default. Define `SEMVER_THROW(msg)` before including `semver.hpp`, directly or in the configuration header, to call your own handler instead of every `throw`. It receives the error message as a string literal and must not return.
+
+Without exception support (`-fno-exceptions`, or `/EHs-c-` with MSVC), or when `SEMVER_NOEXCEPTION` is defined, these errors call `std::abort()` unless `SEMVER_THROW` is defined. The result-returning API (`parse`, `try_parse`, `from_chars`, `valid`, `diagnose`, `satisfies`, `coerce`, `clean`, `inc`, and range queries) reports invalid input without calling the handler. Allocation failures follow the rules of the standard library.
+
 ## Range grammar
 
 Supported forms are listed under [Ranges](reference.md#ranges). Range syntax is defined by this library, not by SemVer 2.0.0.
@@ -71,7 +77,7 @@ Compile-time use requires C++20 and depends on the compiler and standard library
 - `SEMVER_HAS_CONSTEXPR_OPTIONAL`: `try_parse`, `clean`, `coerce`, and `inc`.
 - `SEMVER_HAS_CONSTEXPR_RANGES`: range operations.
 - `SEMVER_HAS_CONSTEXPR`: same as `SEMVER_HAS_CONSTEXPR_RANGES`.
-- `SEMVER_HAS_CONSTEVAL_LITERAL`: the `"..."_semver` literal.
+- `SEMVER_HAS_CONSTEVAL_LITERAL`: the `"..."_semver` literal. It equals `SEMVER_HAS_CONSTEXPR_CORE`. The literal itself is available in every mode.
 
 Runtime use requires only C++17.
 
@@ -80,10 +86,7 @@ Known configurations where a flag is `0` although the language supports the feat
 - Clang with libstdc++ before 13: all compile-time flags.
 - MSVC before 19.30 (Visual Studio 2019): `SEMVER_HAS_CONSTEXPR_OPTIONAL` and `SEMVER_HAS_CONSTEXPR_RANGES`. Core operations stay available.
 - clang-cl with the MSVC standard library: `SEMVER_HAS_CONSTEXPR_OPTIONAL` and `SEMVER_HAS_CONSTEXPR_RANGES`.
-- libstdc++ before 14 with `_GLIBCXX_DEBUG`: `SEMVER_HAS_CONSTEXPR_RANGES`.
-- MSVC (not clang-cl) and GCC before 14: `SEMVER_HAS_CONSTEVAL_LITERAL`.
-
-GCC 13 to 15 cannot directly compare an `std::optional<version>` with a prerelease, returned by `inc`, `min_version`, or similar calls, inside `static_assert`. Store the result in a local variable within a constant-evaluated lambda first.
+- libstdc++ before 14 with `_GLIBCXX_DEBUG`: `SEMVER_HAS_CONSTEXPR_RANGES`. Range functions stay declared `constexpr`, as in 1.0.x, so a `constexpr` function that calls them still compiles.
 
 ## SemVer precedence
 

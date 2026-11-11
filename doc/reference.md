@@ -110,7 +110,47 @@ A result converts to `true` when `ec == std::errc{}`. Parse errors use `invalid_
 
 Parsing preserves the output on failure, including allocation failures. Allocation exceptions propagate to the caller. See [`diagnostics_example.cpp`](../example/diagnostics_example.cpp) for byte offsets and safe handling of empty input.
 
-`satisfies` returns `false` for both invalid syntax and a range that does not match. Parse the range first to distinguish these outcomes and reuse it for multiple versions.
+`satisfies` returns `false` for both invalid syntax and a range that does not match. For range text from users or configuration files, parse the range first with `try_parse_range` to distinguish these outcomes, and use `diagnose_range` to report the error position. A parsed range can be reused for multiple versions.
+
+### Diagnostics
+
+```cpp
+enum class parse_error : std::uint8_t {
+  none, empty_input, input_too_long, unexpected_end, invalid_character, leading_zero,
+  empty_identifier, overflow, missing_whitespace, unsupported_term, invalid_hyphen_range
+};
+
+struct parse_diagnostic {
+  std::size_t position;
+  parse_error reason;
+  explicit operator bool() const noexcept;
+  std::errc code() const noexcept;
+  std::string_view message() const noexcept;
+};
+
+template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
+parse_diagnostic diagnose(std::string_view text) noexcept;
+
+template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
+parse_diagnostic diagnose_range(std::string_view text) noexcept;
+```
+
+`diagnose` and `diagnose_range` tell why `parse` into `version<I1, I2, I3>` or `range_set<I1, I2, I3>` fails. They use the same grammar and report the error that `parse` reports: `code()` equals the `ec` of `parse`, and `position` is the byte offset of its `ptr`. For valid text the reason is `none`, the diagnostic converts to `true`, and `position` is the text size. They do not allocate. `message()` returns a short English description.
+
+| Reason | Example | Position |
+|---|---|---|
+| `empty_input` | `""`, a range `"  "` | the end of the text |
+| `input_too_long` | longer than `max_input_length` | 0 |
+| `unexpected_end` | `1.2`, `>=`, `1 \|\|` | the end of the text |
+| `invalid_character` | `1.2.x`, `v1.2.3`, `1.2.3 )` | the character |
+| `leading_zero` | `01.2.3`, `1.2.3-01` | the digit after the zero in a component, or the start of the identifier |
+| `empty_identifier` | `1.2.3-`, `1.2.3+b..c` | where the identifier should start |
+| `overflow` | `256.0.0` for `std::uint8_t` | see below |
+| `missing_whitespace` | `1.2.3>=1` | the second term |
+| `unsupported_term` | `!=1.2` | the version after `!=` |
+| `invalid_hyphen_range` | `1 - >=2`, `1 - 2 3` | the offending term |
+
+An `overflow` position follows `parse`. A version component points to its first digit beyond `std::uint64_t`, or to its last digit when it fits `std::uint64_t` but not the component type. A range operand beyond `std::uint64_t` points to that digit as well. Any other range bound that does not fit, including a computed one such as the upper bound of `^255` for `std::uint8_t`, points to the start of its term.
 
 ## Parsing
 
@@ -164,6 +204,8 @@ std::optional<version<I1, I2, I3>> coerce(std::string_view input);
 `clean` removes outer spaces, an optional `=`, and an optional `v`/`V`, in that order. Spaces between prefixes are allowed. It then parses strictly.
 
 `coerce` also accepts leading zeros and fills missing minor or patch components with zero. It reads from the start, ignores trailing text, and keeps prerelease and build metadata if the suffix is valid.
+
+Use `clean` for Git tags and user input such as `v1.2.3`, and `coerce` for partial or zero-padded versions such as `1.2` or `01.07.02`, instead of trimming the text by hand.
 
 ```cpp
 semver::from_string("1.0"); // throws: strict parsing requires MAJOR.MINOR.PATCH
@@ -399,16 +441,15 @@ The result is always greater than the input, or `std::nullopt`. This matters onl
 
 ## Literals
 
-When `SEMVER_HAS_CONSTEVAL_LITERAL == 1`, the literal is available in `semver::literals`:
+The `_semver` literal in `semver::literals` parses a version with the same grammar as `parse`:
 
 ```cpp
 using namespace semver::literals;
+const auto v = "1.2.3-alpha"_semver;
 static_assert([] { return "1.2.3-alpha"_semver.prerelease_tag() == "alpha"; }());
 ```
 
-Invalid literals fail constant evaluation.
-
-Use the literal inside a constant-evaluated expression, as above. Letting the returned version escape that evaluation, even into a `constexpr` variable, is not portable across standard libraries. `SEMVER_HAS_CONSTEVAL_LITERAL` guarantees the illustrated use only. Use `parse` or `from_string` for runtime values.
+At run time an invalid literal throws `std::invalid_argument` (`from_string` throws `std::system_error`). When `SEMVER_HAS_CONSTEVAL_LITERAL == 1`, the literal also works in constant evaluation, as in the `static_assert` above, and an invalid literal there is a compile error. Letting the returned version escape constant evaluation, even into a `constexpr` variable, is not portable across standard libraries.
 
 ## Constants and feature flags
 
@@ -417,6 +458,8 @@ Use the literal inside a constant-evaluated expression, as above. Letting the re
 #define SEMVER_VERSION_MINOR ...
 #define SEMVER_VERSION_PATCH ...
 #define SEMVER_MAX_INPUT_LENGTH 512 // configurable
+#define SEMVER_THROW(msg) ...       // optional error handler
+#define SEMVER_NOEXCEPTION          // optional: abort instead of throwing
 #define SEMVER_HAS_CONSTEXPR 0-or-1
 #define SEMVER_HAS_CONSTEXPR_CORE 0-or-1
 #define SEMVER_HAS_CONSTEXPR_OPTIONAL 0-or-1
@@ -427,4 +470,4 @@ inline constexpr std::size_t max_input_length;
 inline const version<> library_version;
 ```
 
-Define `SEMVER_CONFIG_FILE` to a quoted header path before including `semver.hpp` to load configuration first. See [limitations](limitations.md#configuration-and-input-size).
+Define `SEMVER_CONFIG_FILE` to a quoted header path before including `semver.hpp` to load configuration first. See [limitations](limitations.md#configuration-and-input-size). To report errors without exceptions, see [Exceptions](limitations.md#exceptions).

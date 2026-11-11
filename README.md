@@ -28,10 +28,18 @@ int main() {
 - Compare versions and match ranges across different component types.
 - Wildcard, partial, comparator, tilde (`~`), caret (`^`), and hyphen (`1.2 - 2.3`) ranges. Combine constraints with spaces (AND) or `||` (OR).
 - Range matching, intersection checks, minimum-version queries, and range text output.
+- Parse diagnostics with the error position and reason (`diagnose`, `diagnose_range`).
 - `from_chars`/`to_chars`, streams, `std::hash`, and optional `std::format` support.
+- Lenient `clean` and `coerce` for Git tags such as `v1.2.3` and partial versions such as `1.2`.
 - Compile-time parsing where the compiler and standard library support it.
 
-See the [API reference](doc/reference.md) and [limitations](doc/limitations.md).
+## Documentation
+
+- [Reference](doc/reference.md)
+- [Limitations](doc/limitations.md)
+- [Migration](doc/migration.md) from 0.3.x, 1.0.0-rc, and 1.0.x
+- [Examples](example/)
+- [Changelog](CHANGELOG.md)
 
 ## Integration
 
@@ -54,9 +62,11 @@ See [`diagnostics_example.cpp`](example/diagnostics_example.cpp) for error posit
 
 semver requires C++17 or newer and supports:
 
-- Clang/LLVM >= 6
-- Apple Clang >= 10
-- GCC >= 7
+- GCC >= 9
+- Clang/LLVM >= 9
 - Visual Studio >= 2019
+- Xcode >= 16
+
+Compile-time use requires C++20 and depends on the standard library. See [`constexpr` support](doc/limitations.md#constexpr-support).
 
 ## [MIT License](LICENSE)

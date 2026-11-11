@@ -64,6 +64,73 @@ expectation expect(const std::string& s) {
   return e;
 }
 
+// Independent recognizer for diagnose(): written from the SemVer grammar and the documented positions, not from the scanner.
+// Errors are reported in text order. A number is checked against its type when it ends.
+template <typename I1, typename I2, typename I3>
+semver::parse_diagnostic recognize(const std::string& s) {
+  using semver::parse_error;
+  if (s.size() > semver::max_input_length)
+    return {0, parse_error::input_too_long};
+  if (s.empty())
+    return {0, parse_error::empty_input};
+
+  const auto digit = [](char c) { return c >= '0' && c <= '9'; };
+  const auto ident = [&](char c) { return digit(c) || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-'; };
+  const std::string maxima[3] = {std::to_string((std::numeric_limits<I1>::max)()), std::to_string((std::numeric_limits<I2>::max)()),
+    std::to_string((std::numeric_limits<I3>::max)())};
+  const std::string max64 = std::to_string((std::numeric_limits<std::uint64_t>::max)());
+  const auto above = [](const std::string& digits, const std::string& max) {
+    return digits.size() > max.size() || (digits.size() == max.size() && digits > max);
+  };
+
+  std::size_t i = 0;
+  for (int component = 0; component < 3; ++component) {
+    if (component > 0) {
+      if (i == s.size())
+        return {i, parse_error::unexpected_end};
+      if (s[i] != '.')
+        return {i, parse_error::invalid_character};
+      ++i;
+    }
+    if (i == s.size())
+      return {i, parse_error::unexpected_end};
+    if (!digit(s[i]))
+      return {i, parse_error::invalid_character};
+
+    const auto start = i;
+    while (i < s.size() && digit(s[i]))
+      ++i;
+    if (s[start] == '0' && i - start > 1)
+      return {start + 1, parse_error::leading_zero};
+
+    // Past uint64: the first digit that overflows. Past the type only: the last digit.
+    const auto digits = s.substr(start, i - start);
+    if (above(digits, max64))
+      return {start + (above(digits.substr(0, 20), max64) ? 19 : 20), parse_error::overflow};
+    if (above(digits, maxima[component]))
+      return {i - 1, parse_error::overflow};
+  }
+
+  for (const char sign : {'-', '+'}) {
+    if (i == s.size() || s[i] != sign)
+      continue;
+    do {
+      const auto start = ++i;
+      while (i < s.size() && ident(s[i]))
+        ++i;
+      if (i == start)
+        return {i, parse_error::empty_identifier};
+      const auto id = s.substr(start, i - start);
+      if (sign == '-' && id.size() > 1 && id[0] == '0' && id.find_first_not_of("0123456789") == std::string::npos)
+        return {start, parse_error::leading_zero};
+    } while (i < s.size() && s[i] == '.');
+  }
+
+  if (i != s.size())
+    return {i, parse_error::invalid_character};
+  return {s.size(), parse_error::none};
+}
+
 template <typename I1, typename I2, typename I3>
 bool unchanged(const semver::version<I1, I2, I3>& v) {
   return v.major() == 7 && v.minor() == 7 && v.patch() == 7 && v.prerelease_tag() == "sentinel" && v.build_metadata() == "keep";
@@ -101,6 +168,17 @@ void check_against_oracle(const std::string& s) {
     else
       CHECK((result.ec == std::errc::invalid_argument || result.ec == std::errc::result_out_of_range));
   }
+
+  // diagnose agrees with the independent recognizer, whose acceptance agrees with the regex, and with parse.
+  const auto expected = recognize<I1, I2, I3>(s);
+  const auto diagnostic = semver::diagnose<I1, I2, I3>(input);
+  CHECK((expected.reason == semver::parse_error::none) == ok);
+  CHECK(diagnostic.reason == expected.reason);
+  CHECK(diagnostic.position == expected.position);
+  CHECK(static_cast<bool>(diagnostic) == ok);
+  CHECK(diagnostic.code() == result.ec);
+  if (!ok)
+    CHECK(first + diagnostic.position == result.ptr);
 
   CHECK(semver::valid<I1, I2, I3>(input) == ok);
   CHECK(semver::try_parse<I1, I2, I3>(input).has_value() == ok);
@@ -213,6 +291,10 @@ TEST_CASE("long inputs follow the grammar and the input limit") {
 
     semver::version<> v{7, 7, 7, "sentinel", "keep"};
     const auto result = semver::parse(s, v);
+    const auto expected = recognize<std::uint32_t, std::uint32_t, std::uint32_t>(s);
+    const auto diagnostic = semver::diagnose(s);
+    CHECK(diagnostic.reason == expected.reason);
+    CHECK(diagnostic.position == expected.position);
     if (s.size() > semver::max_input_length) {
       CHECK(result.ec == std::errc::value_too_large);
       CHECK(result.ptr == s.data());

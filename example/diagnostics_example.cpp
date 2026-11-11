@@ -14,6 +14,10 @@ void print_error(std::string_view input, semver::from_chars_result result) {
   const auto offset = input.data() && result.ptr ? static_cast<std::size_t>(result.ptr - input.data()) : 0;
   std::cerr << '"' << input << "\": " << std::make_error_code(result.ec).message() << " at byte " << offset << '\n';
 }
+
+void print_diagnostic(std::string_view input, semver::parse_diagnostic diagnostic) {
+  std::cerr << '"' << input << "\": " << diagnostic.message() << " at byte " << diagnostic.position << '\n';
+}
 } // namespace
 
 int main() {
@@ -30,6 +34,11 @@ int main() {
   if (invalid_result)
     return 1;
   print_error(invalid_range, invalid_result);
+
+  // diagnose and diagnose_range report the same position with a specific reason.
+  print_diagnostic(invalid_version, semver::diagnose(invalid_version)); // invalid character, byte 4
+  print_diagnostic(invalid_range, semver::diagnose_range(invalid_range)); // unexpected end of input, byte 10
+  print_diagnostic("01.2.3", semver::diagnose("01.2.3")); // leading zero, byte 1
 
   // Validate once to distinguish invalid syntax from a version that does not match.
   // Reuse the parsed range instead of reparsing it for every version via satisfies.

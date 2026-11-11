@@ -5,6 +5,7 @@
 #include <doctest.h>
 #include <limits>
 #include <ostream>
+#include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -540,11 +541,25 @@ TEST_CASE("constexpr version constructor") {
 #if defined(__GNUC__) && __GNUC__ >= 14 && !defined(__clang__) && defined(__GLIBCXX__) && \
     defined(_GLIBCXX_RELEASE) && _GLIBCXX_RELEASE >= 14 && __cplusplus >= 202002L
 static_assert(SEMVER_HAS_CONSTEXPR == 1, "GCC with libstdc++ 14+ must enable constexpr parsing in C++20");
-static_assert(SEMVER_HAS_CONSTEVAL_LITERAL == 1, "GCC with libstdc++ 14+ must expose the consteval literal in C++20");
+static_assert(SEMVER_HAS_CONSTEVAL_LITERAL == 1, "GCC with libstdc++ 14+ must evaluate the literal in C++20");
 #endif
 
+TEST_CASE("_semver literal at run time") {
+  using namespace semver::literals;
+  const auto v = "1.2.3-rc.1+build"_semver;
+  CHECK(v.to_string() == "1.2.3-rc.1+build");
+  const auto long_tag = "1.2.3-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"_semver;
+  CHECK(long_tag.prerelease_tag().size() == 56);
+  CHECK(semver::literals::operator""_semver("1.2.3", 5) == semver::version<>{1, 2, 3});
+  CHECK_THROWS_WITH_AS((void)"1.2.x"_semver, "semver: invalid semver literal", std::invalid_argument);
+  CHECK_THROWS_AS((void)"01.2.3"_semver, std::invalid_argument);
+  CHECK_THROWS_AS((void)semver::literals::operator""_semver("1.2.3\0x", 7), std::invalid_argument);
+  const std::string over_limit = "1.2.3-" + std::string(semver::max_input_length, 'a');
+  CHECK_THROWS_AS((void)semver::literals::operator""_semver(over_limit.data(), over_limit.size()), std::invalid_argument);
+}
+
 #if SEMVER_HAS_CONSTEVAL_LITERAL
-TEST_CASE("consteval _semver literal") {
+TEST_CASE("_semver literal in constant evaluation") {
   using namespace semver::literals;
 
   static_assert([] { return "1.2.3"_semver.major() == 1; }());

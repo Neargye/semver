@@ -26,23 +26,23 @@ jobs:
         - { name: "GCC 9",   cc: "gcc-9",   cxx: "g++-9",   os: "ubuntu-22.04", strict: "c++17" }
         # Regression coverage for constexpr moves of SSO strings.
         - { name: "GCC 12", cc: "gcc-12", cxx: "g++-12", os: "ubuntu-24.04", build_types: "Release",
-            glibcxx: "12", check_constexpr: true, debug_ranges: 0, literal: 0 }
+            glibcxx: "12", check_constexpr: true, debug_ranges: 0 }
         # Clang advertises operator<=> while libstdc++ 9 has no <compare>.
         - { name: "Clang 14 + libstdc++ 9", cc: "clang-14", cxx: "clang++-14", os: "ubuntu-22.04", packages: "g++-9",
             cxxflags: "-nostdinc++ -isystem /usr/include/c++/9 -isystem /usr/include/x86_64-linux-gnu/c++/9 -isystem /usr/include/c++/9/backward",
             ldflags: "-L/usr/lib/gcc/x86_64-linux-gnu/9", glibcxx: "9" }
         # GCC 13 and 14 build the _GLIBCXX_DEBUG target: libstdc++ 13 must disable constexpr ranges, 14 keeps them.
         - { name: "GCC 13",  cc: "gcc-13",  cxx: "g++-13",  os: "ubuntu-24.04",
-            glibcxx: "13", check_constexpr: true, debug_ranges: 0, literal: 0 }
+            glibcxx: "13", check_constexpr: true, debug_ranges: 0 }
         - { name: "GCC 14",  cc: "gcc-14",  cxx: "g++-14",  os: "ubuntu-24.04",
-            glibcxx: "14", check_constexpr: true, debug_ranges: 1, literal: 1 }
+            glibcxx: "14", check_constexpr: true, debug_ranges: 1 }
         - { name: "GCC 15",  cc: "gcc-15",  cxx: "g++-15",  os: "ubuntu-24.04" }
         # Newest GCC also runs C++26, which older CMake registers only through the -std fallback.
         - { name: "GCC 16",  cc: "gcc-16",  cxx: "g++-16",  os: "ubuntu-26.04", strict: "c++17 c++20 c++23 c++26", sanitize: true, cpp26: true }
         # Constexpr first use with the oldest libstdc++ that Clang can constant-evaluate.
         - { name: "Clang 18 + libstdc++ 13", cc: "clang-18", cxx: "clang++-18", os: "ubuntu-24.04",
             cxxflags: "--gcc-install-dir=/usr/lib/gcc/x86_64-linux-gnu/13", ldflags: "--gcc-install-dir=/usr/lib/gcc/x86_64-linux-gnu/13",
-            glibcxx: "13", check_constexpr: true, debug_ranges: 0, literal: 1 }
+            glibcxx: "13", check_constexpr: true, debug_ranges: 0 }
         - { name: "Clang 22 + libc++", cc: "clang-22", cxx: "clang++-22", os: "ubuntu-24.04", packages: "libc++-22-dev libc++abi-22-dev",
             cxxflags: "-stdlib=libc++", ldflags: "-stdlib=libc++", strict: "c++17 c++20 c++23", sanitize: true }
         - { name: "Clang 23", cc: "clang-23", cxx: "clang++-23", os: "ubuntu-24.04", strict: "c++17 c++20 c++23 c++26", sanitize: true, cpp26: true }
@@ -127,11 +127,11 @@ jobs:
         for std in c++20 c++23; do
           "$CXX" $CXXFLAGS "${flags[@]}" -std="$std" test/test_standalone.cpp \
             -DSEMVER_TEST_EXPECT_CONSTEXPR_CORE=1 -DSEMVER_TEST_EXPECT_CONSTEXPR_OPTIONAL=1 \
-            -DSEMVER_TEST_EXPECT_CONSTEXPR_RANGES=1 -DSEMVER_TEST_EXPECT_CONSTEVAL_LITERAL=${{ matrix.compiler.literal }}
+            -DSEMVER_TEST_EXPECT_CONSTEXPR_RANGES=1 -DSEMVER_TEST_EXPECT_CONSTEVAL_LITERAL=1
           "$CXX" $CXXFLAGS "${flags[@]}" -std="$std" -D_GLIBCXX_DEBUG test/test_standalone.cpp \
             -DSEMVER_TEST_EXPECT_CONSTEXPR_CORE=1 -DSEMVER_TEST_EXPECT_CONSTEXPR_OPTIONAL=1 \
             -DSEMVER_TEST_EXPECT_CONSTEXPR_RANGES=${{ matrix.compiler.debug_ranges }} \
-            -DSEMVER_TEST_EXPECT_CONSTEVAL_LITERAL=${{ matrix.compiler.literal }}
+            -DSEMVER_TEST_EXPECT_CONSTEVAL_LITERAL=1
         done
 
     - name: Build and test
