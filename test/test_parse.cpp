@@ -921,6 +921,7 @@ TEST_CASE("coerce normalizes prefixes, components and qualifiers") {
     {"1.2.3-alpha.", "1.2.3"}, {"1.2.3-alpha..1", "1.2.3"},
     {"1.2.3-", "1.2.3"}, {"1.2.3+", "1.2.3"}, {"1.2.3-alpha+", "1.2.3"},
     {"1.2.3-alpha.1", "1.2.3-alpha.1"},
+    {"\tv1.2", "1.2.0"}, {"\n=\tv1.2.3", "1.2.3"}, {"\r\n1.2.3\r\n", "1.2.3"},
   };
   for (const auto& c : cases) {
     CAPTURE(c.input);
@@ -968,6 +969,9 @@ TEST_CASE("clean strips wrappers and parses strictly") {
     {"v1.2.3-alpha", "1.2.3-alpha"}, {"  1.2.3  ", "1.2.3"},
     {"  =v1.2.3  ", "1.2.3"}, {"  = v1.2.3  ", "1.2.3"},
     {"v1.2.3+build.42", "1.2.3+build.42"}, {"1.2.3-alpha.1+build", "1.2.3-alpha.1+build"},
+    // ASCII whitespace, as in ranges: tags read from files, command output, or CRLF lines.
+    {"v1.2.3\n", "1.2.3"}, {"v1.2.3\r\n", "1.2.3"}, {"\tv1.2.3", "1.2.3"},
+    {"\f\v=\tv1.2.3-rc.1 \t\r\n", "1.2.3-rc.1"},
   };
   for (const auto& c : cases) {
     CAPTURE(c.input);
@@ -979,6 +983,12 @@ TEST_CASE("clean strips wrappers and parses strictly") {
     CAPTURE(text);
     CHECK_FALSE(clean(text));
   }
+  // Whitespace inside the version, other control bytes, and non-ASCII spaces stay invalid.
+  for (const auto text : {"1.2.3\n-rc", "v 1\t.2.3", "1.2.3\x01", "\xC2\xA0" "1.2.3"}) {
+    CAPTURE(text);
+    CHECK_FALSE(clean(text));
+  }
+  CHECK_FALSE(clean(std::string_view{"1.2.3\0", 6}));
 }
 
 TEST_CASE("clean rejects over-limit input before trimming") {

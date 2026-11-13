@@ -311,6 +311,12 @@ function universe(a, b) {
   for (const c of cores)
     for (const p of ['', '-0', '-0.0', '-alpha', '-alpha.0', '-alpha.1', '-alpha.2', '-beta', '-rc.1', '-rc.2'])
       vs.push(c + p);
+  // Prerelease bounds of the ranges themselves and the versions right after them: an overlap can be a single
+  // prerelease such as 1.2.3-rev1 that the fixed tags above do not reach.
+  for (const m of `${a} ${b}`.matchAll(/(\d+\.\d+\.\d+)-([0-9A-Za-z.-]+)/g))
+    for (const v of [`${m[1]}-${m[2]}`, `${m[1]}-${m[2]}.0`])
+      if (npm.valid(v) && !vs.includes(v))
+        vs.push(v);
   return vs;
 }
 // The fixed pair is the target of a negative control.

@@ -116,6 +116,13 @@
 #  define SEMVER_CONSTEXPR_RANGES inline
 #endif
 
+// MSVC 2019 still evaluates coerce, which builds its result without assignment, as 1.0.x did.
+#if SEMVER_HAS_CONSTEXPR_OPTIONAL || (SEMVER_HAS_CONSTEXPR_CORE && defined(_MSC_VER) && _MSC_VER < 1930 && !defined(__clang__) && defined(__cpp_lib_optional) && __cpp_lib_optional >= 202106L)
+#  define SEMVER_DETAIL_CONSTEXPR_COERCE constexpr
+#else
+#  define SEMVER_DETAIL_CONSTEXPR_COERCE inline
+#endif
+
 #define SEMVER_HAS_CONSTEXPR SEMVER_HAS_CONSTEXPR_RANGES
 
 // The _semver literal is always available. This flag tells whether it can be used in constant evaluation.
@@ -124,7 +131,7 @@
 // Error reporting. A user SEMVER_THROW(msg) replaces every throw: it receives a string literal and must not return.
 // Without exception support, or with SEMVER_NOEXCEPTION, errors call std::abort().
 #if defined(SEMVER_THROW)
-#  define SEMVER_DETAIL_RAISE(exception, msg) SEMVER_THROW(msg)
+#  define SEMVER_DETAIL_RAISE(exception, msg) do { SEMVER_THROW(msg); } while (false)
 #elif (defined(__cpp_exceptions) || defined(_CPPUNWIND)) && !defined(SEMVER_NOEXCEPTION)
 #  define SEMVER_DETAIL_RAISE(exception, msg) throw exception
 #else
@@ -156,7 +163,7 @@ namespace semver {
     overflow,            // a number or range bound does not fit the component type
     missing_whitespace,  // two range terms without whitespace between them
     unsupported_term,    // != with a partial or wildcard version
-    invalid_hyphen_range // after "A - ": an upper end that is not a plain version, or another term in the branch
+    invalid_hyphen_range // a hyphen after a term with an operator, a second term, or A - B, or after "A - " an upper end that is not a plain version or another term
   };
 
   // Byte offset and reason of the first error that parsing reports.
@@ -593,6 +600,16 @@ namespace semver {
   template <typename T1, typename T2, typename T3, detail::enable_if_component_sources_t<T1, T2, T3> = 0>
   version(T1, T2, T3, std::string_view, std::string_view) -> version<detail::deduced_component_t<T1>, detail::deduced_component_t<T2>, detail::deduced_component_t<T3>>;
 
+  // Like the version constructors, but returns std::nullopt instead of throwing for an unrepresentable component
+  // or an invalid prerelease or build identifier.
+  template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1, typename T1, typename T2, typename T3, detail::enable_if_component_sources_t<T1, T2, T3> = 0>
+  [[nodiscard]] SEMVER_CONSTEXPR_OPTIONAL std::optional<version<I1, I2, I3>> try_make(T1 major, T2 minor, T3 patch, std::string_view prerelease = {}, std::string_view build = {}) {
+    if (!detail::version_components_in_range<I1, I2, I3>(major, minor, patch) || !detail::validate_prerelease_tag(prerelease) || !detail::validate_build_metadata(build))
+      return std::nullopt;
+
+    return version<I1, I2, I3>{static_cast<I1>(major), static_cast<I2>(minor), static_cast<I3>(patch), prerelease, build};
+  }
+
   // Follows std::from_chars conventions.
   struct from_chars_result {
     const char* ptr;
@@ -645,8 +662,13 @@ constexpr to_chars_result failure(char* ptr, std::errc error_code = std::errc::v
   return to_chars_result{ ptr, error_code };
 }
 
+constexpr bool is_space(char c) noexcept {
+  return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f';
+}
+
+// ASCII whitespace, as in ranges.
 constexpr void trim_leading_spaces(std::string_view& str) noexcept {
-  while (!str.empty() && str.front() == ' ')
+  while (!str.empty() && is_space(str.front()))
     str.remove_prefix(1);
 }
 
@@ -746,10 +768,6 @@ private:
 
 constexpr bool is_wildcard(char c) noexcept {
   return c == '*' || c == 'x' || c == 'X';
-}
-
-constexpr bool is_space(char c) noexcept {
-  return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f';
 }
 
 constexpr std::string_view next_identifier(std::string_view& tag) noexcept {
@@ -1117,7 +1135,7 @@ template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
   return str.size() <= SEMVER_MAX_INPUT_LENGTH && detail::version_parser::valid<I1, I2, I3>(str);
 }
 
-// Why parse(str, version<I1, I2, I3>&) fails, at the position parse reports. Does not allocate.
+// Why parse(str, version<I1, I2, I3>&) fails, at the position parse reports.
 template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
 [[nodiscard]] SEMVER_CONSTEXPR_CORE parse_diagnostic diagnose(std::string_view str) noexcept {
   return detail::version_parser::diagnose<I1, I2, I3>(str);
@@ -1182,7 +1200,7 @@ template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
 
 // Permissive parsing with optional =/v prefixes, missing components, and leading zeros.
 template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
-[[nodiscard]] SEMVER_CONSTEXPR_OPTIONAL std::optional<version<I1, I2, I3>> coerce(std::string_view str) {
+[[nodiscard]] SEMVER_DETAIL_CONSTEXPR_COERCE std::optional<version<I1, I2, I3>> coerce(std::string_view str) {
   if (str.size() > SEMVER_MAX_INPUT_LENGTH)
     return std::nullopt;
 
@@ -1920,8 +1938,12 @@ namespace detail {
     }
 
     // A hyphen needs whitespace on both sides: 1.2.3-2 is a prerelease, and 1 -2 is an error.
+    SEMVER_CONSTEXPR_RANGES bool at_hyphen() const noexcept {
+      return stream.has(1) && stream.peek() == '-' && is_space(stream.peek(1));
+    }
+
     SEMVER_CONSTEXPR_RANGES bool consume_hyphen() noexcept {
-      if (!stream.has(1) || stream.peek() != '-' || !is_space(stream.peek(1)))
+      if (!at_hyphen())
         return false;
 
       stream.advance();
@@ -1946,7 +1968,7 @@ namespace detail {
         return fail(upper.first, parse_error::overflow);
 
       skip_whitespaces();
-      if (can_start_term())
+      if (can_start_term() || at_hyphen())
         return fail(stream.ptr(), parse_error::invalid_hyphen_range);
 
       return success(stream.ptr());
@@ -1967,6 +1989,11 @@ namespace detail {
 
         if (!expand_term<I1, I2, I3>(term, emit))
           return fail(term.first, parse_error::overflow);
+
+        // A hyphen after a term with an operator, after a second term, or after A - B: not a hyphen range.
+        // Checked after expansion, so an overflowing term still reports overflow.
+        if (has_separator && at_hyphen())
+          return fail(stream.ptr(), parse_error::invalid_hyphen_range);
 
         if (can_start_term() && !has_separator)
           return fail(stream.ptr(), parse_error::missing_whitespace);
@@ -2072,7 +2099,7 @@ template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
   return std::nullopt;
 }
 
-// Why parse(str, range_set<I1, I2, I3>&) fails, at the position parse reports. Does not allocate.
+// Why parse(str, range_set<I1, I2, I3>&) fails, at the position parse reports.
 template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
 [[nodiscard]] SEMVER_CONSTEXPR_RANGES parse_diagnostic diagnose_range(std::string_view str) noexcept {
   if (str.size() > SEMVER_MAX_INPUT_LENGTH)
@@ -2091,7 +2118,7 @@ template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
   return {str.size(), parse_error::none};
 }
 
-// Same as parsing range_str into range_set<I1, I2, I3> and calling contains, but without storing the range or allocating.
+// Same as parsing range_str into range_set<I1, I2, I3> and calling contains, but without storing the range.
 // The whole text is validated on every call. Pre-parse the range to check many versions.
 template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
 [[nodiscard]] SEMVER_CONSTEXPR_RANGES bool satisfies(const version<I1, I2, I3>& v, std::string_view range_str, prerelease_policy policy = prerelease_policy::exclude) {
@@ -2303,7 +2330,7 @@ template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
     return std::nullopt;
 
   detail::strip_version_prefixes(str);
-  while (!str.empty() && str.back() == ' ')
+  while (!str.empty() && detail::is_space(str.back()))
     str.remove_suffix(1);
   return try_parse<I1, I2, I3>(str);
 }
@@ -2327,6 +2354,7 @@ namespace literals {
 #undef SEMVER_DETAIL_RAISE
 #undef SEMVER_CONSTEXPR_CORE
 #undef SEMVER_CONSTEXPR_OPTIONAL
+#undef SEMVER_DETAIL_CONSTEXPR_COERCE
 #undef SEMVER_CONSTEXPR_RANGES
 #undef SEMVER_THREE_WAY_COMPARISON
 

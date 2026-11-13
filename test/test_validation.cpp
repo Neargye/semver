@@ -4,6 +4,7 @@
 
 #include <doctest.h>
 #include <limits>
+#include <optional>
 #include <ostream>
 #include <stdexcept>
 #include <string>
@@ -180,6 +181,45 @@ TEST_CASE("direct construction validates component conversions") {
   SUBCASE("qualified construction performs the same checks") {
     CHECK_THROWS_AS((semver::version<std::uint8_t>(1, 256, 3, "alpha")), std::out_of_range);
   }
+}
+
+TEST_CASE("try_make reports invalid components without throwing") {
+  static_assert(std::is_same_v<decltype(semver::try_make(1, 2, 3)), std::optional<semver::version<>>>);
+  static_assert(std::is_same_v<decltype(semver::try_make<std::uint8_t>(1, 2, 3)), std::optional<semver::version<std::uint8_t>>>);
+  static_assert(std::is_same_v<decltype(semver::try_make<std::uint8_t, std::uint16_t, std::uint64_t>(1, 2, 3)),
+    std::optional<semver::version<std::uint8_t, std::uint16_t, std::uint64_t>>>);
+
+  const auto v = semver::try_make(1, 2, 3, "rc.1", "build.5");
+  REQUIRE(v);
+  CHECK(v->to_string() == "1.2.3-rc.1+build.5");
+  CHECK(*v == semver::version<>(1, 2, 3, "rc.1"));
+  CHECK(semver::try_make(1, 2, 3)->to_string() == "1.2.3");
+  CHECK(semver::try_make(1, 2, 3, "", "b")->to_string() == "1.2.3+b");
+
+  // The same checks as the constructors, at the same boundaries.
+  CHECK(semver::try_make<std::uint8_t>(255, 255, 255));
+  CHECK_FALSE(semver::try_make<std::uint8_t>(256, 0, 0));
+  CHECK_FALSE(semver::try_make<std::uint8_t>(0, 256, 0));
+  CHECK_FALSE(semver::try_make<std::uint8_t>(0, 0, 256));
+  CHECK_FALSE(semver::try_make(-1, 2, 3));
+  CHECK_FALSE(semver::try_make(1, std::int64_t{-1}, 3));
+  CHECK_FALSE(semver::try_make(std::numeric_limits<std::uint64_t>::max(), 2, 3));
+  CHECK(semver::try_make<std::uint64_t>(std::numeric_limits<std::uint64_t>::max(), 2, 3));
+  CHECK(semver::try_make<std::uint8_t, std::uint32_t>(255, 4294967295u, 255));
+  CHECK_FALSE(semver::try_make<std::uint8_t, std::uint32_t>(255, 4294967296ull, 255));
+
+  for (const auto tag : {"01", "rc..1", ".rc", "rc.", "rc_1", "rc 1", "rc+1"}) {
+    CAPTURE(tag);
+    CHECK_FALSE(semver::try_make(1, 2, 3, tag));
+    CHECK_THROWS_AS((semver::version<>(1, 2, 3, tag)), std::invalid_argument);
+  }
+  for (const auto build : {"b..c", ".b", "b.", "b_c", "+b"}) {
+    CAPTURE(build);
+    CHECK_FALSE(semver::try_make(1, 2, 3, "", build));
+    CHECK_THROWS_AS((semver::version<>(1, 2, 3, "", build)), std::invalid_argument);
+  }
+  CHECK(semver::try_make(1, 2, 3, "0.rc-1.x-y", "001.b-c"));
+  CHECK(semver::try_make(1, 2, 3, "-")->to_string() == "1.2.3--"); // a hyphen is a valid identifier
 }
 
 TEST_CASE("class template argument deduction preserves component capacity") {

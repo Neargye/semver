@@ -1288,6 +1288,13 @@ TEST_CASE("diagnose_range reports the position and reason of parse errors") {
     {"!= 1.x", parse_error::unsupported_term, 3},
     {"1 - >=2", parse_error::invalid_hyphen_range, 4},
     {"1 - 2 3", parse_error::invalid_hyphen_range, 6},
+    {"=1 - 2", parse_error::invalid_hyphen_range, 3},
+    {"~1 - 2", parse_error::invalid_hyphen_range, 3},
+    {">=1 2 - 3", parse_error::invalid_hyphen_range, 6},
+    {"1 - 2 - 3", parse_error::invalid_hyphen_range, 6},
+    {"1 - 2 || ^1 - 3", parse_error::invalid_hyphen_range, 12},
+    {"1 -2", parse_error::invalid_character, 2},
+    {"1.2.3 -", parse_error::invalid_character, 6},
     {">=01", parse_error::leading_zero, 3},
     {">=1.2.3-01", parse_error::leading_zero, 8},
     {"1.2.3-a..b", parse_error::empty_identifier, 8},
@@ -1296,6 +1303,9 @@ TEST_CASE("diagnose_range reports the position and reason of parse errors") {
     {"1 || ^255.0.0", parse_error::overflow, 5},
     {"0 - 255.255.256", parse_error::overflow, 4},
     {">=18446744073709551616", parse_error::overflow, 21},
+    {">=256 - 2", parse_error::overflow, 0},
+    {"^255 - 1", parse_error::overflow, 0},
+    {"1 ^255 - 2", parse_error::overflow, 2},
     {"^1.2 || 3", parse_error::none, 9},
   };
   for (const auto& c : cases) {

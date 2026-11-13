@@ -47,13 +47,24 @@ Copy [`semver.hpp`](include/semver.hpp), or use a package manager:
 
 - **vcpkg:** `neargye-semver`
 - **Conan:** `neargye-semver/x.y.z`
-- **CPM:** `CPMAddPackage(GITHUB_REPOSITORY Neargye/semver GIT_TAG x.y.z)`
+- **CPM:** `CPMAddPackage(GITHUB_REPOSITORY Neargye/semver GIT_TAG vx.y.z)`
 - **CMake package:**
 
   ```cmake
   find_package(semver CONFIG REQUIRED)
   target_link_libraries(your_target PRIVATE semver::semver)
   ```
+
+- **CMake subproject:** `add_subdirectory(semver)` or `FetchContent` provides the same `semver::semver` target.
+
+  ```cmake
+  include(FetchContent)
+  FetchContent_Declare(semver GIT_REPOSITORY https://github.com/Neargye/semver.git GIT_TAG vx.y.z)
+  FetchContent_MakeAvailable(semver)
+  target_link_libraries(your_target PRIVATE semver::semver)
+  ```
+
+To install the package from a checkout, run `cmake -S . -B build` and then `cmake --install build --prefix <dir>`. The options `SEMVER_OPT_BUILD_TESTS`, `SEMVER_OPT_BUILD_EXAMPLES`, and `SEMVER_OPT_INSTALL` are on in a top-level build and off in a subproject.
 
 More examples are available in [`example/`](example/).
 See [`diagnostics_example.cpp`](example/diagnostics_example.cpp) for error positions and reuse of a parsed range.

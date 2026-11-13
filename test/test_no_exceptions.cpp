@@ -4,7 +4,7 @@
 
 // Error reporting without exceptions. SEMVER_TEST_THROW_HOOK installs a SEMVER_THROW(msg) handler, otherwise errors
 // reach the default std::abort() path. The error at the end must take exactly that path: an exception, a return, or
-// the other path fails.
+// the other path fails. SEMVER_TEST_THROWING_HOOK is built with exceptions: its handler throws its own type.
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -20,7 +20,14 @@ volatile std::sig_atomic_t semver_test_expect_error = 0;
   std::fflush(stdout);
   std::_Exit(semver_test_expect_error && std::strcmp(msg, "semver: invalid version") == 0 ? 0 : 3);
 }
-#  define SEMVER_THROW(msg) semver_test_on_error(msg)
+int semver_test_errors = 0;
+// Two statements, as a handler from 0.3.1 may be: every library call site must expand it as one statement.
+#  define SEMVER_THROW(msg) ++semver_test_errors; semver_test_on_error(msg)
+#elif defined(SEMVER_TEST_THROWING_HOOK)
+struct semver_test_error {
+  const char* msg;
+};
+#  define SEMVER_THROW(msg) throw semver_test_error{msg}
 #endif
 
 #include <semver.hpp>
@@ -29,7 +36,7 @@ volatile std::sig_atomic_t semver_test_expect_error = 0;
 #include <string>
 
 extern "C" void semver_test_on_abort(int) {
-#if defined(SEMVER_TEST_THROW_HOOK)
+#if defined(SEMVER_TEST_THROW_HOOK) || defined(SEMVER_TEST_THROWING_HOOK)
   std::_Exit(4);
 #else
   std::_Exit(semver_test_expect_error ? 0 : 3);
@@ -52,6 +59,7 @@ int main() {
   if (semver::version<std::uint8_t>{1, 2, 3, "rc", "b"}.bump_major().to_string() != "2.0.0") return 1;
   if (semver::version<>{1, 2, 3}.bump_minor().bump_patch().to_string() != "1.3.1") return 1;
   if (!semver::coerce("v1.2") || !semver::clean(" 1.2.3 ") || !semver::inc(v, semver::version_change::minor)) return 1;
+  if (semver::try_make<std::uint8_t>(1, 2, 300) || semver::try_make(1, 2, 3, "01") || !semver::try_make(1, 2, 3, "rc")) return 1;
   semver::range_set<> rs;
   if (!semver::parse(">=1.2.0 <2.0.0", rs) || !semver::min_version(rs) || !semver::intersects(rs, rs)) return 1;
   std::ostringstream out;
@@ -62,6 +70,14 @@ int main() {
 
   std::fflush(stdout);
   semver_test_expect_error = 1;
+#if defined(SEMVER_TEST_THROWING_HOOK)
+  try {
+    (void)semver::from_string("1.2.x");
+  } catch (const semver_test_error& e) {
+    return std::strcmp(e.msg, "semver: invalid version") == 0 ? 0 : 3;
+  }
+#else
   (void)semver::from_string("1.2.x");
+#endif
   return 2;
 }

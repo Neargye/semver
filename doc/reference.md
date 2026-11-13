@@ -13,9 +13,11 @@ The API requires C++17. See [limitations](limitations.md) for input limits and [
 - [`version`](#version) represents and transforms a semantic version.
 - [Parsing](#parsing) validates, cleans, or coerces version strings.
 - [Comparison](#comparison) implements SemVer precedence and reports version changes.
+- [Result types](#result-types) and [diagnostics](#diagnostics) report parse errors and their positions.
 - [Serialization](#serialization) writes versions to strings, buffers, streams, and formatters.
 - [Ranges](#ranges) parses and evaluates version constraints.
 - [Incrementing](#incrementing) applies release and prerelease increments.
+- [Literals](#literals) parse versions written in source code.
 - [Constants and feature flags](#constants-and-feature-flags) report library configuration.
 
 ## `version`
@@ -48,6 +50,24 @@ semver::version v{1, 2, 3}; // semver::version<std::uint32_t>
 semver::version wide{std::uint64_t{5'000'000'000}, 2, 3};
 // semver::version<std::uint64_t, std::uint32_t, std::uint32_t>
 ```
+
+`try_make` performs the same checks without exceptions. It returns `std::nullopt` instead of throwing, which suits values read from a binary header or a build without exceptions:
+
+```cpp
+template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1, typename T1, typename T2, typename T3>
+std::optional<version<I1, I2, I3>> try_make(T1 major, T2 minor, T3 patch, std::string_view prerelease = {}, std::string_view build = {});
+```
+
+```cpp
+const auto fw = semver::try_make<std::uint8_t>(header.major, header.minor, header.patch);
+if (!fw)
+  return; // a component above 255
+
+const auto rc = semver::try_make(1, 2, 3, "rc.1"); // 1.2.3-rc.1
+const auto bad = semver::try_make(1, 2, 3, "01");  // std::nullopt: leading zero
+```
+
+Component types are not deduced from the arguments: they are `std::uint32_t` unless given explicitly, as with `try_parse`.
 
 Versions can be copied and moved.
 
@@ -135,20 +155,20 @@ template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
 parse_diagnostic diagnose_range(std::string_view text) noexcept;
 ```
 
-`diagnose` and `diagnose_range` tell why `parse` into `version<I1, I2, I3>` or `range_set<I1, I2, I3>` fails. They use the same grammar and report the error that `parse` reports: `code()` equals the `ec` of `parse`, and `position` is the byte offset of its `ptr`. For valid text the reason is `none`, the diagnostic converts to `true`, and `position` is the text size. They do not allocate. `message()` returns a short English description.
+`diagnose` and `diagnose_range` tell why `parse` into `version<I1, I2, I3>` or `range_set<I1, I2, I3>` fails. They use the same grammar and report the error that `parse` reports: `code()` equals the `ec` of `parse`, and `position` is the byte offset of its `ptr`. For valid text the reason is `none`, the diagnostic converts to `true`, and `position` is the text size. `message()` returns a short English description.
 
 | Reason | Example | Position |
 |---|---|---|
 | `empty_input` | `""`, a range `"  "` | the end of the text |
 | `input_too_long` | longer than `max_input_length` | 0 |
-| `unexpected_end` | `1.2`, `>=`, `1 \|\|` | the end of the text |
-| `invalid_character` | `1.2.x`, `v1.2.3`, `1.2.3 )` | the character |
+| `unexpected_end` | version `1.2`, range `>=` or `1 \|\|` | the end of the text |
+| `invalid_character` | version `1.2.x` or `v1.2.3`, range `1.2.3 )` or `>=1.2.3#` | the character |
 | `leading_zero` | `01.2.3`, `1.2.3-01` | the digit after the zero in a component, or the start of the identifier |
 | `empty_identifier` | `1.2.3-`, `1.2.3+b..c` | where the identifier should start |
 | `overflow` | `256.0.0` for `std::uint8_t` | see below |
 | `missing_whitespace` | `1.2.3>=1` | the second term |
 | `unsupported_term` | `!=1.2` | the version after `!=` |
-| `invalid_hyphen_range` | `1 - >=2`, `1 - 2 3` | the offending term |
+| `invalid_hyphen_range` | `1 - >=2`, `1 - 2 3`, `>=1 - 2`, `1 - 2 - 3` | the offending term or hyphen |
 
 An `overflow` position follows `parse`. A version component points to its first digit beyond `std::uint64_t`, or to its last digit when it fits `std::uint64_t` but not the component type. A range operand beyond `std::uint64_t` points to that digit as well. Any other range bound that does not fit, including a computed one such as the upper bound of `^255` for `std::uint8_t`, points to the start of its term.
 
@@ -176,7 +196,7 @@ bool valid(std::string_view input);
 All parsing respects the component types and `SEMVER_MAX_INPUT_LENGTH`.
 
 - `parse` requires the whole string to be valid.
-- `from_chars` reads the longest SemVer prefix, and `ptr` points past it. If no complete version prefix exists, it returns `invalid_argument` with `ptr == first`.
+- `from_chars` reads the longest SemVer prefix, and `ptr` points past it. If no complete version prefix exists, it returns `invalid_argument` with `ptr == first`. A component that overflows its type gives `result_out_of_range` with `ptr` at the end of the prefix it read. Check `ptr == last` when the whole input must be a version: `"1.2.3-rc.01"` succeeds as `1.2.3-rc.0` with `ptr` before the final `1`.
 - `try_parse` returns `std::nullopt` on a parse error.
 - `from_string` throws `std::system_error` on a parse error.
 - `valid` checks whether the whole string is valid and fits the chosen limits.
@@ -201,15 +221,24 @@ template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
 std::optional<version<I1, I2, I3>> coerce(std::string_view input);
 ```
 
-`clean` removes outer spaces, an optional `=`, and an optional `v`/`V`, in that order. Spaces between prefixes are allowed. It then parses strictly.
+`clean` removes outer ASCII whitespace (spaces, tabs, and line breaks, as in ranges), an optional `=`, and an optional `v`/`V`, in that order. Whitespace between prefixes is allowed. It then parses strictly, so `clean("v1.2.3\n")` gives `1.2.3`.
 
-`coerce` also accepts leading zeros and fills missing minor or patch components with zero. It reads from the start, ignores trailing text, and keeps prerelease and build metadata if the suffix is valid.
-
-Use `clean` for Git tags and user input such as `v1.2.3`, and `coerce` for partial or zero-padded versions such as `1.2` or `01.07.02`, instead of trimming the text by hand.
+`coerce` skips the same leading whitespace and prefixes, accepts leading zeros in the numeric components, and fills missing minor or patch components with zero. It reads from the start and ignores trailing text after the components. It keeps the prerelease and build metadata only when the whole rest of the text is a valid suffix, trailing whitespace included. Otherwise it returns only `MAJOR.MINOR.PATCH`, and that release compares greater than the prerelease it came from:
 
 ```cpp
-semver::from_string("1.0"); // throws: strict parsing requires MAJOR.MINOR.PATCH
-semver::coerce("1.0");      // returns an optional containing 1.0.0
+const auto a = semver::coerce("1.2.3-rc.1+b");   // 1.2.3-rc.1+b
+const auto b = semver::coerce("1.2.3-rc.1\n");   // 1.2.3: the suffix is followed by a line break
+const auto c = semver::coerce("1.0.0-rc.01");    // 1.0.0: leading zero in the prerelease
+const auto d = semver::coerce("1.2 is current"); // 1.2.0
+```
+
+Use `clean` for Git tags and user input such as `v1.2.3`, and `coerce` for partial or zero-padded versions such as `1.2` or `01.07.02`, instead of trimming the text by hand. Where the prerelease matters, prefer `clean` or `parse`, which reject such input instead of dropping the suffix.
+
+`coerce` does not search for a version inside text. Remove a prefix such as `refs/tags/` or `pkg@` first. Output of `git describe` such as `v1.2.3-4-gabc1234` is a valid prerelease that sorts below `1.2.3`, so keep only the part before `-<count>-g<hash>`.
+
+```cpp
+const auto strict = semver::try_parse("1.0"); // std::nullopt: strict parsing requires MAJOR.MINOR.PATCH
+const auto loose = semver::coerce("1.0");     // 1.0.0
 ```
 
 ## Comparison
@@ -263,7 +292,7 @@ template <typename Traits, typename I1, typename I2, typename I3>
 std::basic_ostream<char, Traits>& operator<<(std::basic_ostream<char, Traits>& stream, const version<I1, I2, I3>& value);
 ```
 
-`to_chars` writes without allocating or adding a null terminator. On success, `ptr` points past the written bytes. A null, reversed, or undersized buffer returns `value_too_large` without writing.
+`to_chars` writes without allocating or adding a null terminator. On success, `ptr` points past the written bytes, and it equals `last` when the version fills the buffer exactly, leaving no room for a terminator. A null, reversed, or undersized buffer returns `value_too_large` without writing.
 
 `version::to_string()` returns the canonical `MAJOR.MINOR.PATCH[-prerelease][+build]` form.
 
@@ -336,8 +365,8 @@ The table shows bounds for the default policy. See [Prerelease matching](#prerel
 const auto range = semver::try_parse_range(" >=1.2 <2 || ~3.1 ");
 assert(range);
 
-range->contains(semver::version<>{1, 5, 0}); // true
-range->contains(semver::version<>{2, 0, 0}); // false
+assert(range->contains(semver::version<>{1, 5, 0}));
+assert(!range->contains(semver::version<>{2, 0, 0}));
 ```
 
 ### Prerelease matching
@@ -375,7 +404,7 @@ to_chars_result to_chars(char* first, char* last, const range_set<...>& range) n
 std::basic_ostream<char, Traits>& operator<<(std::basic_ostream<char, Traits>& os, const range_set<...>& range);
 ```
 
-`to_string`, `to_chars`, `operator<<`, and `std::formatter` write the expanded comparators, not the original text. Comparators are separated by one space and branches by ` || `. Parsing the text into the same component types gives the same comparators, so matching, `min_version`, and `intersects` give the same answers under both policies. The exception is a default-constructed `range_set`, which has no branches and writes `<0.0.0-0`, a range that also matches nothing. The text can be longer than `SEMVER_MAX_INPUT_LENGTH`, and then it does not parse.
+`to_string`, `to_chars`, `operator<<`, and `std::formatter` write the expanded comparators, not the original text. Comparators are separated by one space and branches by ` || `. Parsing the text into the same component types gives the same comparators, so matching, `min_version`, and `intersects` give the same answers under both policies. The exception is a default-constructed `range_set`, which has no branches and writes `<0.0.0-0`, a range that also matches nothing. The text can be several times longer than the input, up to about 7 times for a chain of partial versions such as `1 1 1`, and when it exceeds `SEMVER_MAX_INPUT_LENGTH` it does not parse.
 
 A lower bound that starts at `-0` under `prerelease_policy::include` is written as the shorthand that produces it: `>=1.2` rather than `>=1.2.0`, `^0.2.3`, or a hyphen range. Build metadata of bounds is not kept. `to_chars` writes nothing and returns `std::errc::value_too_large` with `ptr == last` when the buffer is too small.
 
@@ -403,7 +432,7 @@ std::optional<version<...>> min_version(const range_set<...>& range, prerelease_
 bool intersects(const range_set<...>& lhs, const range_set<...>& rhs, prerelease_policy policy = prerelease_policy::exclude);
 ```
 
-`satisfies` gives the same result as parsing the range into the version's component types and calling `contains`, and returns `false` on a parse error. It checks the version while parsing, so it does not store the range or allocate. The whole text is validated on every call, including the branches after a matching one. To reuse a parsed range, call `range.contains(value, policy)`. `min_satisfying` and `max_satisfying` return `last` when no element matches.
+`satisfies` gives the same result as parsing the range into the version's component types and calling `contains`, and returns `false` on a parse error. Bounds must therefore fit the version's types: `satisfies(semver::version<std::uint8_t>{1, 2, 3}, "<256")` is `false` because `256` does not fit. Parse the range with `try_parse_range` into wider types to match such text. It checks the version while parsing, so it does not store the range. The whole text is validated on every call, including the branches after a matching one. To reuse a parsed range, call `range.contains(value, policy)`. `min_satisfying` and `max_satisfying` return `last` when no element matches.
 
 `min_version` returns the lowest matching version that fits the range's component types, or `std::nullopt` if none does. For `range_set<std::uint8_t>`, `>1.2.255` has minimum `1.3.0`, while `>255.255.255` has no representable match.
 
@@ -419,6 +448,16 @@ The range syntax resembles [node-semver](https://github.com/npm/node-semver), bu
 - Release lower bounds are retained: `0 >=0.0.0-alpha` does not match `0.0.0-beta` by default. node-semver drops the `0.0.0` lower bound.
 - `min_version` and `intersects` can differ from node-semver's corresponding queries. See the [comparison tool](../tools/npm-check/README.md#query-differences) for examples.
 
+Version functions with npm counterparts also differ:
+
+- `inc` with a tag uses the tag as given, without appending `.0`: `inc(1.2.3, prepatch, "rc")` gives `1.2.4-rc`, while node-semver gives `1.2.4-rc.0`. It never returns a version that is not greater than its input (see [Incrementing](#incrementing)).
+- `inc` with `major`, `minor`, or `patch` always bumps that component, also for a prerelease: `inc(1.2.3-alpha, patch)` gives `1.2.4` and `inc(1.0.0-alpha, major)` gives `2.0.0`. node-semver gives `1.2.3` and `1.0.0`: it only releases a prerelease whose components below the bumped one are already zero.
+- `diff(1.0.0-alpha, 1.0.0)` returns `prerelease`. node-semver reports `major` for this pair.
+- `clean` removes one optional `=` followed by one optional `v` or `V`, with whitespace allowed around each. node-semver removes any run of `=` and lowercase `v`, so it accepts `v=1.2.3` and `vv1.2.3` and rejects `V1.2.3` and `= v 1.2.3`.
+- `clean` and `coerce` skip only ASCII whitespace. node-semver also skips Unicode spaces such as a no-break space.
+- `coerce` reads from the start of the text and does not search for a version inside it: `coerce("version 1.2")` is `std::nullopt`, while node-semver finds `1.2.0`.
+- `coerce` keeps a valid prerelease and build metadata: `coerce("1.2.3-rc.1")` gives `1.2.3-rc.1`. node-semver keeps them only with `includePrerelease` and otherwise gives `1.2.3`.
+
 ## Incrementing
 
 ```cpp
@@ -431,7 +470,7 @@ const semver::version<> current{1, 2, 3};
 const auto next = semver::inc(current, semver::version_change::patch);
 ```
 
-For `major`, `minor`, and `patch`, the prerelease argument must be empty. Other changes accept a complete prerelease tag without adding a `.0` suffix. Invalid tags, unsupported changes (including `none`), and component overflow return `std::nullopt`.
+For `major`, `minor`, and `patch`, the prerelease argument must be empty, and a non-empty one returns `std::nullopt`. Other changes accept a complete prerelease tag without adding a `.0` suffix. Invalid tags, unsupported changes (including `none`), and component overflow return `std::nullopt`.
 
 `major`, `minor`, and `patch` work like the corresponding `bump_*` member and clear both qualifiers. For example, a patch increment of `1.2.3-rc.1` produces `1.2.4`.
 
@@ -446,7 +485,9 @@ The `_semver` literal in `semver::literals` parses a version with the same gramm
 ```cpp
 using namespace semver::literals;
 const auto v = "1.2.3-alpha"_semver;
+#if SEMVER_HAS_CONSTEVAL_LITERAL
 static_assert([] { return "1.2.3-alpha"_semver.prerelease_tag() == "alpha"; }());
+#endif
 ```
 
 At run time an invalid literal throws `std::invalid_argument` (`from_string` throws `std::system_error`). When `SEMVER_HAS_CONSTEVAL_LITERAL == 1`, the literal also works in constant evaluation, as in the `static_assert` above, and an invalid literal there is a compile error. Letting the returned version escape constant evaluation, even into a `constexpr` variable, is not portable across standard libraries.

@@ -4,7 +4,7 @@
 
 #include <semver.hpp>
 
-#if defined(SEMVER_CONSTEXPR_CORE) || defined(SEMVER_CONSTEXPR_OPTIONAL) || defined(SEMVER_CONSTEXPR_RANGES) || defined(SEMVER_THREE_WAY_COMPARISON) || defined(SEMVER_DETAIL_RAISE) || defined(SEMVER_DETAIL_THROW)
+#if defined(SEMVER_CONSTEXPR_CORE) || defined(SEMVER_CONSTEXPR_OPTIONAL) || defined(SEMVER_CONSTEXPR_RANGES) || defined(SEMVER_THREE_WAY_COMPARISON) || defined(SEMVER_DETAIL_RAISE) || defined(SEMVER_DETAIL_THROW) || defined(SEMVER_DETAIL_CONSTEXPR_COERCE)
 #  error "semver internal implementation macro leaked from the public header."
 #endif
 

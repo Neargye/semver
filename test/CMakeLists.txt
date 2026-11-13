@@ -144,7 +144,7 @@ endif()
 add_test(NAME ${PROJECT_NAME}-allocation-failure.t COMMAND ${PROJECT_NAME}-allocation-failure.t)
 
 # Error reporting without exceptions: the default std::abort() path, a SEMVER_THROW(msg) handler, and
-# SEMVER_NOEXCEPTION with exceptions enabled.
+# SEMVER_NOEXCEPTION with exceptions enabled. With exceptions enabled, a SEMVER_THROW(msg) handler may throw its own type.
 if(SEMVER_MSVC_FRONTEND)
     set(NO_EXCEPTIONS_OPTIONS /EHs-c- /D_HAS_EXCEPTIONS=0)
 else()
@@ -155,7 +155,7 @@ function(make_no_exceptions_test variant std)
     add_executable(${target} test_no_exceptions.cpp)
     setup_test_target(${target} ${std})
     target_compile_definitions(${target} PRIVATE ${ARGN})
-    if(NOT variant STREQUAL "noexception-macro")
+    if(NOT variant MATCHES "^(noexception-macro|throwing-hook)$")
         target_compile_options(${target} PRIVATE ${NO_EXCEPTIONS_OPTIONS})
     endif()
     add_test(NAME ${target} COMMAND ${target})
@@ -163,6 +163,7 @@ endfunction()
 make_no_exceptions_test(no-exceptions 17)
 make_no_exceptions_test(throw-hook 17 SEMVER_TEST_THROW_HOOK)
 make_no_exceptions_test(noexception-macro 17 SEMVER_NOEXCEPTION)
+make_no_exceptions_test(throwing-hook 17 SEMVER_TEST_THROWING_HOOK)
 
 make_compile_fail_test(bool-component 1 "semver: I1 must be an unsigned integral type")
 make_compile_fail_test(signed-component 2 "semver: I1 must be an unsigned integral type")

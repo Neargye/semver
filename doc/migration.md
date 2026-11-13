@@ -12,7 +12,13 @@ Minimum versions: C++17, GCC 9, Clang 9, Visual Studio 2019, Xcode 16, CMake 3.1
 
 - **`inc` with a prerelease tag** no longer returns a version that is not greater than its input. A prerelease that already begins with the identifiers of the tag is incremented: `inc(1.2.3-alpha.1, prerelease, "alpha")` gives `1.2.3-alpha.2` instead of `1.2.3-alpha`. A tag that would lower the version returns `std::nullopt`: `1.2.3-beta` with `alpha` used to give `1.2.3-alpha`. Check callers that pass a tag and expect a value.
 
-- **Ranges accept more text.** Ranges that were rejected now parse: hyphen ranges (`1.2.3 - 2.3.4`), partial operands of `>`, `<=`, and `=` (`>1.2`), wildcard operands (`^1.x`, `>=*`, `1.x.x`), a `v` before the version (`v1.2.3`), and build metadata after a complete version (`>=1.2.3+build`). If you rejected such input by checking for a parse error, or relied on `satisfies` returning `false` for it, check the new [grammar](reference.md#ranges). Ranges that were valid in 1.0.x keep their results.
+- **Ranges accept more text.** Ranges that were rejected now parse: hyphen ranges (`1.2.3 - 2.3.4`), partial operands of `>`, `<=`, and `=` (`>1.2`), wildcard operands (`^1.x`, `>=*`, `1.x.x`), a `v` before the version (`v1.2.3`), and build metadata after a complete version (`>=1.2.3+build`). If you rejected such input by checking for a parse error, or relied on `satisfies` returning `false` for it, check the new [grammar](reference.md#ranges). Ranges that were valid in 1.0.x keep their `satisfies`, `contains`, `min_satisfying`, `max_satisfying`, and `min_version` results.
+
+- **`intersects` finds more overlaps.** It now also reports an overlap above the maximum value of the stored patch type, which 1.0.x missed. For `range_set<std::uint8_t>`, `>2.2.255` and `~2.2.0` share `2.2.256` and now intersect.
+
+- **Error codes for invalid ranges.** Invalid range text is still rejected, but `parse` can report a different `ec` or `ptr` than in 1.0.x. For example, `>4294967295` gives `result_out_of_range` at the start instead of `invalid_argument`. If you show these to users, use `diagnose_range` for the reason and position.
+
+- **`clean` trims all outer ASCII whitespace, and `coerce` skips all leading ASCII whitespace**, not only spaces. Tags read from files or command output, such as `"v1.2.3\n"`, now parse with `clean` instead of giving `std::nullopt`. Input that parsed before gives the same result.
 
 - **Builds without exceptions.** MSVC builds with `/EHs-c-`, or with `cl` and no `/EH` option, used to throw anyway. Errors now call `std::abort()` unless `SEMVER_THROW(msg)` is defined. A `SEMVER_THROW` or `SEMVER_NOEXCEPTION` left over from 0.3.x was ignored by 1.0.x and takes effect again. See [Exceptions](limitations.md#exceptions).
 
@@ -55,7 +61,9 @@ From the `v1.0.0-rc` tag or a later snapshot.
 - **`operator<=>`** returns `std::weak_ordering` instead of `std::strong_ordering`, because versions that differ only in build metadata are equivalent.
 - **`version_compare_option`** is replaced by `prerelease_policy::{exclude, include}`, used only for range matching: `range_set::contains(v, policy)`.
 - **Result types** convert to `bool` explicitly. Write `if (semver::parse(s, v))` or `static_cast<bool>(...)` instead of `bool ok = semver::parse(s, v);`.
+- **`[[nodiscard]]`** now marks `parse` and the other result-returning functions. A bare `semver::parse(s, v);` warns, and fails under `-Werror` or `/WX`. Check the result, which also tells whether `v` was written.
 - **`detail::compare_parsed`** is internal and changed. Use `compare(lhs, rhs)`.
+- **CMake package.** The release candidate reported version `0.3.1` with `AnyNewerVersion`. 1.x reports its own version with same-major compatibility, so request `find_package(semver 1)` or no version.
 
 New API you can use instead of hand-written code: the component constructor `version<>{1, 2, 3}`, `try_parse`, `from_string`, `try_parse_range`, `satisfies` with range text, `clean`, and `coerce`.
 
@@ -107,6 +115,8 @@ These compile but can change results. Review stored versions, range strings from
 | `std::wostream << v` | narrow streams only. Convert `v.to_string()` |
 
 **`constexpr` versions.** `version` stores its qualifiers in `std::string`, so `constexpr semver::version v{1, 2, 3};` does not compile in C++17. Use `const` or `inline const` instead. In C++20, where `SEMVER_HAS_CONSTEXPR_CORE` is `1`, versions work inside constant evaluation such as `static_assert`, but storing one in a `constexpr` variable is not portable. See [`constexpr` support](limitations.md#constexpr-support).
+
+**CMake package.** The installed package uses same-major compatibility instead of `AnyNewerVersion`, so `find_package(semver 0.3)` no longer finds 1.x. Request `find_package(semver 1)` or no version.
 
 ## Parsing user input
 
