@@ -190,7 +190,7 @@ template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
 version<I1, I2, I3> from_string(std::string_view input);
 
 template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
-bool valid(std::string_view input);
+bool valid(std::string_view input) noexcept;
 ```
 
 All parsing respects the component types and `SEMVER_MAX_INPUT_LENGTH`.
@@ -263,7 +263,7 @@ int compare(const version<...>& lhs, const version<...>& rhs) noexcept;
 int compare_with_build(const version<...>& lhs, const version<...>& rhs) noexcept;
 ```
 
-Both functions return `-1`, `0`, or `1`. `compare` uses SemVer precedence. `compare_with_build` also compares build metadata lexicographically when precedence is equal.
+Both functions return `-1`, `0`, or `1`. `compare` uses SemVer precedence. `compare_with_build` breaks ties of precedence with build metadata, ordered like node-semver `compareBuild`: identifiers compare as in prerelease precedence, so `1.2.3+10` is greater than `1.2.3+9`, and a version without metadata comes first. Numeric identifiers may have leading zeros in build metadata. They compare by value. When all identifiers are equal by value, the whole metadata is compared as text, so `+007` comes before `+7` and only identical metadata gives `0`.
 
 ```cpp
 enum class version_change : std::uint8_t {
@@ -280,7 +280,7 @@ enum class version_change : std::uint8_t {
 version_change diff(const version<...>& lhs, const version<...>& rhs) noexcept;
 ```
 
-`diff` reports the first differing component, using a `pre*` value when the newer version is a prerelease. It ignores build metadata and returns `none` for equal precedence. When only the prerelease differs, it returns `prerelease`, including for `1.0.0-alpha` and `1.0.0`. Use the same enum with `inc` to request a change, but `inc(v, diff(v, w))` does not in general produce `w`.
+`diff` names the change that leads from the older version to the newer one, as node-semver does. It ignores build metadata and returns `none` for equal precedence. Usually that is the first differing component, with a `pre*` value when the newer version is a prerelease. When both are prereleases of the same version, it returns `prerelease`. A release of the same version as an older prerelease names the change that releases it: `patch` for `1.2.3-alpha` and `1.2.3`, and `minor` for `1.2.0-alpha` and `1.2.0`. An older prerelease with zero minor and patch gives `major` for any newer release, as for `1.0.0-alpha` and `1.1.1`. Use the same enum with `inc` to request a change. `inc(v, diff(v, w))` gives `w` when `w` is the release of the prerelease `v`, but not in general.
 
 ## Serialization
 
@@ -300,7 +300,7 @@ std::basic_ostream<char, Traits>& operator<<(std::basic_ostream<char, Traits>& s
 
 When available, `std::format("{}", value)` accepts standard string format options, including width, fill, alignment, and precision.
 
-`std::hash<semver::version<...>>` ignores build metadata, just like equality.
+`std::hash<semver::version<...>>` ignores build metadata, just like equality. Versions that compare equal have equal hashes, also across component types.
 
 ## Ranges
 
@@ -421,7 +421,7 @@ A lower bound that starts at `-0` under `prerelease_policy::include` is written 
 ### Range utilities
 
 ```cpp
-bool satisfies(const version<...>& value, std::string_view range, prerelease_policy policy = prerelease_policy::exclude);
+bool satisfies(const version<...>& value, std::string_view range, prerelease_policy policy = prerelease_policy::exclude) noexcept;
 
 ForwardIt min_satisfying(ForwardIt first, ForwardIt last, const range_set<...>& range, prerelease_policy policy = prerelease_policy::exclude);
 
@@ -432,7 +432,7 @@ std::optional<version<...>> min_version(const range_set<...>& range, prerelease_
 bool intersects(const range_set<...>& lhs, const range_set<...>& rhs, prerelease_policy policy = prerelease_policy::exclude);
 ```
 
-`satisfies` gives the same result as parsing the range into the version's component types and calling `contains`, and returns `false` on a parse error. Bounds must therefore fit the version's types: `satisfies(semver::version<std::uint8_t>{1, 2, 3}, "<256")` is `false` because `256` does not fit. Parse the range with `try_parse_range` into wider types to match such text. It checks the version while parsing, so it does not store the range. The whole text is validated on every call, including the branches after a matching one. To reuse a parsed range, call `range.contains(value, policy)`. `min_satisfying` and `max_satisfying` return `last` when no element matches.
+`satisfies` gives the same result as parsing the range into the version's component types and calling `contains`, and returns `false` on a parse error. Bounds must therefore fit the version's types: `satisfies(semver::version<std::uint8_t>{1, 2, 3}, "<256")` is `false` because `256` does not fit. Parse the range with `try_parse_range` into wider types to match such text. Without explicit types `diagnose_range` checks the text for `std::uint32_t` components, so call `diagnose_range<I1, I2, I3>` with the version's types to diagnose a `false` from `satisfies`. It checks the version while parsing, so it does not store the range. The whole text is validated on every call, including the branches after a matching one. To reuse a parsed range, call `range.contains(value, policy)`. `min_satisfying` and `max_satisfying` return `last` when no element matches.
 
 `min_version` returns the lowest matching version that fits the range's component types, or `std::nullopt` if none does. For `range_set<std::uint8_t>`, `>1.2.255` has minimum `1.3.0`, while `>255.255.255` has no representable match.
 
@@ -451,8 +451,8 @@ The range syntax resembles [node-semver](https://github.com/npm/node-semver), bu
 Version functions with npm counterparts also differ:
 
 - `inc` with a tag uses the tag as given, without appending `.0`: `inc(1.2.3, prepatch, "rc")` gives `1.2.4-rc`, while node-semver gives `1.2.4-rc.0`. It never returns a version that is not greater than its input (see [Incrementing](#incrementing)).
-- `inc` with `major`, `minor`, or `patch` always bumps that component, also for a prerelease: `inc(1.2.3-alpha, patch)` gives `1.2.4` and `inc(1.0.0-alpha, major)` gives `2.0.0`. node-semver gives `1.2.3` and `1.0.0`: it only releases a prerelease whose components below the bumped one are already zero.
-- `diff(1.0.0-alpha, 1.0.0)` returns `prerelease`. node-semver reports `major` for this pair.
+- `inc` with `prerelease` and no tag increments only a numeric last identifier and otherwise appends `.0`: `1.2.3-alpha.1.beta` gives `1.2.3-alpha.1.beta.0`. node-semver increments the last numeric identifier anywhere in the tag and gives `1.2.3-alpha.2.beta`.
+- `compare_with_build` compares numeric build identifiers exactly and orders metadata that is equal by value as text. node-semver converts them to a JavaScript number and stops at the first pair equal by value, so `1.2.3+99999999999999999999` and `1.2.3+100000000000000000000` compare equal there, and so do `+007.b` and `+7.a`.
 - `clean` removes one optional `=` followed by one optional `v` or `V`, with whitespace allowed around each. node-semver removes any run of `=` and lowercase `v`, so it accepts `v=1.2.3` and `vv1.2.3` and rejects `V1.2.3` and `= v 1.2.3`.
 - `clean` and `coerce` skip only ASCII whitespace. node-semver also skips Unicode spaces such as a no-break space.
 - `coerce` reads from the start of the text and does not search for a version inside it: `coerce("version 1.2")` is `std::nullopt`, while node-semver finds `1.2.0`.
@@ -472,7 +472,7 @@ const auto next = semver::inc(current, semver::version_change::patch);
 
 For `major`, `minor`, and `patch`, the prerelease argument must be empty, and a non-empty one returns `std::nullopt`. Other changes accept a complete prerelease tag without adding a `.0` suffix. Invalid tags, unsupported changes (including `none`), and component overflow return `std::nullopt`.
 
-`major`, `minor`, and `patch` work like the corresponding `bump_*` member and clear both qualifiers. For example, a patch increment of `1.2.3-rc.1` produces `1.2.4`.
+`major`, `minor`, and `patch` clear both qualifiers. For a release they work like the corresponding `bump_*` member. A prerelease whose components below the requested one are already zero is released instead, as in node-semver: `1.2.3-rc.1` gives `1.2.3` for `patch`, `1.2.0-rc.1` gives `1.2.0` for `minor`, and `1.0.0-rc.1` gives `1.0.0` for `major`. Otherwise the component is bumped: `1.2.3-rc.1` gives `1.3.0` for `minor`.
 
 Without an explicit tag, `premajor`, `preminor`, and `prepatch` use `0`. `prerelease` increments the last identifier if it is numeric (`alpha.9` becomes `alpha.10`), or appends `.0` otherwise. For a release, it bumps patch and adds `-0`.
 

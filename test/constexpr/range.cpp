@@ -28,9 +28,25 @@ static_assert(satisfies(version<>{2, 3, 9}, "1.2.3 - 2.3 || 5 - 6") && !satisfie
 static_assert(satisfies(version<>{1, 2, 3}, ">=v1.2.3+build <v2") && !satisfies(version<>{1, 2, 3}, "1.2+build"));
 static_assert(satisfies(version<>{1, 2, 3, "b"}, "<2 >=1.2.3-a") && !satisfies(version<>{1, 2, 3}, "1.2.3 || x.y"));
 static_assert(satisfies(version<std::uint8_t>{1, 2, 3}, "1.2.3 || 255.255.255") && !satisfies(version<std::uint8_t>{1, 2, 3}, "1.2.3 || 256"));
+#elif SEMVER_HAS_CONSTEXPR_CORE && defined(_MSC_VER) && _MSC_VER < 1930 && !defined(__clang__) && defined(__cpp_lib_optional) && \
+    __cpp_lib_optional >= 202106L && defined(__cpp_lib_constexpr_vector) && __cpp_lib_constexpr_vector >= 201907L
+// MSVC 2019 has the range functions constexpr with SEMVER_HAS_CONSTEXPR_RANGES 0: rejecting invalid text evaluates, as in 1.0.x.
+static_assert(!satisfies(version<>{1, 2, 3}, "?") && !try_parse_range("?"));
+#endif
+
+#if SEMVER_HAS_CONSTEXPR_RANGES || (SEMVER_HAS_CONSTEXPR_OPTIONAL && defined(_GLIBCXX_DEBUG))
+// Not a template: this must compile also where the range API cannot be constant-evaluated (libstdc++ before 14 with _GLIBCXX_DEBUG).
+constexpr bool in_range(const version<>& v, std::string_view text) {
+  return satisfies(v, text) && try_parse_range(text).has_value();
+}
+#else
+inline bool in_range(const version<>& v, std::string_view text) {
+  return satisfies(v, text) && try_parse_range(text).has_value();
+}
 #endif
 
 TEST_CASE("constexpr first use: ranges") {
+  CHECK(in_range(version<>{1, 2, 3}, "^1.2"));
   CHECK(satisfies(version<>{1, 2, 3}, ">=1.0.0 <2.0.0"));
   CHECK(try_parse_range<std::uint64_t>("1.x").has_value());
   const auto range = try_parse_range(">1.2.3-alpha");

@@ -21,6 +21,9 @@ static_assert(to_chars_result{nullptr, std::errc{}});
 static_assert(!to_chars_result{nullptr, std::errc::value_too_large});
 static_assert(noexcept(bool(from_chars_result{})));
 static_assert(noexcept(bool(to_chars_result{})));
+static_assert(noexcept(valid("1.2.3")));
+static_assert(noexcept(valid<std::uint8_t>("1.2.3")));
+static_assert(noexcept(diagnose("1.2.3")));
 
 TEST_CASE("full parse and format results convert to bool explicitly") {
   version<> v;
@@ -84,7 +87,19 @@ TEST_CASE("inc preserves the documented increment rules") {
     {"1.2.3-rc.1+build", version_change::prerelease, "rc", "1.2.3-rc.2"},
     {"1.2.3-rc.1+build", version_change::major, "", "2.0.0"},
     {"1.2.3-rc.1+build", version_change::minor, "", "1.3.0"},
-    {"1.2.3-rc.1+build", version_change::patch, "", "1.2.4"},
+    {"1.2.3-rc.1+build", version_change::patch, "", "1.2.3"},
+    {"1.0.0-alpha", version_change::major, "", "1.0.0"},
+    {"1.0.0-alpha", version_change::minor, "", "1.0.0"},
+    {"1.0.0-alpha", version_change::patch, "", "1.0.0"},
+    {"1.0.0-rc.1+build", version_change::major, "", "1.0.0"},
+    {"1.1.0-alpha", version_change::major, "", "2.0.0"},
+    {"1.0.1-alpha", version_change::major, "", "2.0.0"},
+    {"1.2.0-alpha", version_change::minor, "", "1.2.0"},
+    {"1.2.1-alpha", version_change::minor, "", "1.3.0"},
+    {"0.0.0-0", version_change::major, "", "0.0.0"},
+    {"1.0.0-alpha", version_change::premajor, "", "2.0.0-0"},
+    {"1.2.0-alpha", version_change::preminor, "", "1.3.0-0"},
+    {"1.2.3-alpha", version_change::prepatch, "", "1.2.4-0"},
   };
   for (const auto& c : cases) {
     CAPTURE(c.input);
@@ -182,6 +197,13 @@ TEST_CASE("inc() returns nullopt on integer overflow") {
     const auto r = inc(v, version_change::prerelease);
     REQUIRE(r.has_value());
     CHECK(r->to_string() == "1.2.255-alpha.2");
+  }
+
+  SUBCASE("releasing a prerelease at the maximum does not overflow") {
+    CHECK(inc(version<uint8_t>{uint8_t{255}, uint8_t{0}, uint8_t{0}, "rc"}, version_change::major) == version<uint8_t>{uint8_t{255}, uint8_t{0}, uint8_t{0}});
+    CHECK(inc(version<uint8_t>{uint8_t{1}, uint8_t{255}, uint8_t{0}, "rc"}, version_change::minor) == version<uint8_t>{uint8_t{1}, uint8_t{255}, uint8_t{0}});
+    CHECK(inc(version<uint8_t>{uint8_t{1}, uint8_t{2}, uint8_t{255}, "rc"}, version_change::patch) == version<uint8_t>{uint8_t{1}, uint8_t{2}, uint8_t{255}});
+    CHECK_FALSE(inc(version<uint8_t>{uint8_t{255}, uint8_t{0}, uint8_t{1}, "rc"}, version_change::major));
   }
 
   SUBCASE("uint64_t max major returns nullopt") {
@@ -354,6 +376,16 @@ TEST_CASE("library version") {
   CHECK(library_version.major() == SEMVER_VERSION_MAJOR);
   CHECK(library_version.minor() == SEMVER_VERSION_MINOR);
   CHECK(library_version.patch() == SEMVER_VERSION_PATCH);
+}
+
+TEST_CASE("free functions accept a braced version") {
+  // The default component types of from_chars, satisfies, and inc keep these calls working.
+  CHECK(inc({1, 2, 3}, version_change::patch) == version<>{1, 2, 4});
+  CHECK(satisfies({1, 2, 3}, ">=1.0.0"));
+  CHECK(satisfies<>(version<>{1, 2, 3}, "1.x"));
+  version<> v;
+  const char text[] = "1.2.3";
+  CHECK(from_chars<>(text, text + 5, v));
 }
 
 } // namespace

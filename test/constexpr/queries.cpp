@@ -15,7 +15,8 @@ static_assert(*clean("  =v1.2.3  ") == version<>{1, 2, 3});
 static_assert(try_make<std::uint8_t>(1, 2, 3, "rc.1")->prerelease_tag() == "rc.1");
 static_assert(!try_make<std::uint8_t>(1, 2, 256) && !try_make(1, 2, 3, "01"));
 #endif
-// MSVC 2019 has no constexpr try_parse, clean, or inc, but coerce worked there in 1.0.x and still does.
+// MSVC 2019 has these functions constexpr with SEMVER_HAS_CONSTEXPR_OPTIONAL 0: calls that assign no version
+// evaluate there, as in 1.0.x.
 #if SEMVER_HAS_CONSTEXPR_OPTIONAL || (SEMVER_HAS_CONSTEXPR_CORE && defined(_MSC_VER) && _MSC_VER < 1930 && !defined(__clang__) && \
                                      defined(__cpp_lib_optional) && __cpp_lib_optional >= 202106L)
 static_assert(*coerce("v2.3") == version<>{2, 3, 0});
@@ -23,6 +24,8 @@ static_assert([] {
   const auto v = coerce<std::uint8_t>("01.07.02-alpha+b");
   return v && v->minor() == 7 && v->prerelease_tag() == "alpha" && v->build_metadata() == "b";
 }());
+static_assert(!try_parse("1.2") && !clean("1.2") && !try_make<std::uint8_t>(1, 2, 256));
+static_assert(!inc(version<std::uint8_t>{255, 0, 0}, version_change::major));
 #endif
 
 TEST_CASE("constexpr first use: try_parse, clean and coerce") {

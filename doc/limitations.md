@@ -92,7 +92,7 @@ Runtime use requires only C++17.
 Known configurations where a flag is `0` although the language supports the feature:
 
 - Clang with libstdc++ before 13: all compile-time flags.
-- MSVC before 19.30 (Visual Studio 2019): `SEMVER_HAS_CONSTEXPR_OPTIONAL` and `SEMVER_HAS_CONSTEXPR_RANGES`. Core operations and `coerce` stay available.
+- MSVC before 19.30 (Visual Studio 2019): `SEMVER_HAS_CONSTEXPR_OPTIONAL` and `SEMVER_HAS_CONSTEXPR_RANGES`. Core operations and `coerce` stay available. Other functions of these groups can still be evaluated at compile time when they assign no version and store no range comparator, as in 1.0.x: a failed `try_parse` or `clean`, `inc` on overflow, `satisfies`, and a `try_parse_range` that rejects its first term. Other calls are not guaranteed to work there.
 - clang-cl with the MSVC standard library: `SEMVER_HAS_CONSTEXPR_OPTIONAL` and `SEMVER_HAS_CONSTEXPR_RANGES`.
 - libstdc++ before 14 with `_GLIBCXX_DEBUG`: `SEMVER_HAS_CONSTEXPR_RANGES`. Range functions stay declared `constexpr`, as in 1.0.x, so a `constexpr` function that calls them still compiles.
 

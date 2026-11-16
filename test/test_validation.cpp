@@ -250,6 +250,7 @@ TEST_CASE("version copy and move preserve public state") {
   static_assert(std::is_copy_assignable_v<semver::version<>>);
   static_assert(std::is_move_constructible_v<semver::version<>>);
   static_assert(std::is_move_assignable_v<semver::version<>>);
+  static_assert(std::is_nothrow_default_constructible_v<semver::version<>>);
   static_assert(std::is_nothrow_move_constructible_v<semver::version<>>);
   static_assert(std::is_nothrow_move_assignable_v<semver::version<>>);
 

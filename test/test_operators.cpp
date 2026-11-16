@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cstdint>
+#include <limits>
 #include <ostream>
 #include <set>
 #include <string>
@@ -258,6 +260,16 @@ TEST_CASE("hash") {
     REQUIRE(std::hash<semver::version<>>{}(v1) != std::hash<semver::version<>>{}(v3));
   }
 
+  SUBCASE("equal versions of different component types hash equally") {
+    const semver::version<std::uint8_t> narrow{1, 2, 3, "rc.1", "b"};
+    const semver::version<std::uint64_t, std::uint16_t, std::uint32_t> wide{1, 2, 3, "rc.1"};
+    REQUIRE(narrow == wide);
+    CHECK(std::hash<semver::version<std::uint8_t>>{}(narrow) == std::hash<semver::version<std::uint64_t, std::uint16_t, std::uint32_t>>{}(wide));
+    const semver::version<std::uint64_t> max_major{(std::numeric_limits<std::uint64_t>::max)(), 0, 0};
+    const semver::version<std::uint64_t> max_patch{0, 0, (std::numeric_limits<std::uint64_t>::max)()};
+    CHECK(std::hash<semver::version<std::uint64_t>>{}(max_major) != std::hash<semver::version<std::uint64_t>>{}(max_patch));
+  }
+
   SUBCASE("usable in unordered_map") {
     std::unordered_map<semver::version<>, std::string> map;
     semver::version v;
@@ -466,7 +478,40 @@ TEST_CASE("compare_with_build includes build metadata") {
     REQUIRE(compare_with_build(from_string("1.0.0+build.1"), from_string("1.0.0+build.2")) == -1);
     REQUIRE(compare_with_build(from_string("1.0.0+build.2"), from_string("1.0.0+build.1")) ==  1);
     REQUIRE(compare_with_build(from_string("1.0.0+build.1"), from_string("1.0.0+build.1")) ==  0);
-    REQUIRE(compare_with_build(from_string("1.0.0+build.10"), from_string("1.0.0+build.2")) == -1);
+    REQUIRE(compare_with_build(from_string("1.0.0+build.10"), from_string("1.0.0+build.2")) == 1);
+  }
+
+  SUBCASE("build identifiers follow node-semver compareBuild") {
+    struct row {
+      const char* lhs;
+      const char* rhs;
+      int expected;
+    };
+    constexpr row cases[] = {
+      {"1.2.3+10", "1.2.3+9", 1},
+      {"1.2.3+a.10", "1.2.3+a.9", 1},
+      {"1.2.3+1", "1.2.3+a", -1},
+      {"1.2.3+a", "1.2.3+a.1", -1},
+      {"1.2.3+1.a", "1.2.3+1", 1},
+      {"1.2.3+b", "1.2.3+a.1", 1},
+      {"1.2.3+99999999999999999999", "1.2.3+100000000000000000000", -1},
+      {"1.2.3+0010", "1.2.3+9", 1},
+      {"1.2.3+-1", "1.2.3+1", 1},
+      {"1.2.3", "1.2.3+0", -1},
+    };
+    for (const auto& c : cases) {
+      CAPTURE(c.lhs);
+      CAPTURE(c.rhs);
+      CHECK(compare_with_build(from_string(c.lhs), from_string(c.rhs)) == c.expected);
+      CHECK(compare_with_build(from_string(c.rhs), from_string(c.lhs)) == -c.expected);
+    }
+  }
+
+  SUBCASE("equal values with different leading zeros stay ordered") {
+    CHECK(compare_with_build(from_string("1.2.3+007"), from_string("1.2.3+7")) == -1);
+    CHECK(compare_with_build(from_string("1.2.3+7"), from_string("1.2.3+007")) == 1);
+    CHECK(compare_with_build(from_string("1.2.3+007.b"), from_string("1.2.3+7.a")) == 1);
+    CHECK(compare_with_build(from_string("1.2.3+0"), from_string("1.2.3+00")) == -1);
   }
 
   SUBCASE("different versions override build metadata ordering") {
@@ -537,6 +582,42 @@ TEST_CASE("diff") {
     REQUIRE(parse("1.0.0-alpha", a));
     REQUIRE(parse("1.0.0-beta", b));
     REQUIRE(diff(a, b) == version_change::prerelease);
+  }
+
+  SUBCASE("a release after a prerelease follows node-semver") {
+    struct row {
+      const char* lhs;
+      const char* rhs;
+      version_change expected;
+    };
+    constexpr row cases[] = {
+      {"1.2.3-alpha", "1.2.3", version_change::patch},
+      {"1.2.0-alpha", "1.2.0", version_change::minor},
+      {"1.0.0-alpha", "1.0.0", version_change::major},
+      {"0.0.1-alpha", "0.0.1", version_change::patch},
+      {"0.1.0-alpha", "0.1.0", version_change::minor},
+      {"0.0.0-alpha", "0.0.0", version_change::major},
+      {"1.0.0-alpha", "1.1.1", version_change::major},
+      {"0.0.0-alpha", "0.0.5", version_change::major},
+      {"1.2.0-alpha", "1.3.0", version_change::minor},
+      {"1.2.3-alpha", "1.2.4", version_change::patch},
+      {"1.2.3-alpha", "2.0.0", version_change::major},
+      {"1.2.3-alpha+b", "1.2.3+c", version_change::patch},
+      {"1.2.3-alpha", "1.2.4-beta", version_change::prepatch},
+      {"1.2.3-alpha", "1.2.3-beta", version_change::prerelease},
+      {"1.2.3", "1.2.4-alpha", version_change::prepatch},
+    };
+    for (const auto& c : cases) {
+      CAPTURE(c.lhs);
+      CAPTURE(c.rhs);
+      const auto a = from_string(c.lhs);
+      const auto b = from_string(c.rhs);
+      CHECK(diff(a, b) == c.expected);
+      CHECK(diff(b, a) == c.expected);
+    }
+    const version<std::uint8_t> narrow{1, 0, 0, "rc"};
+    CHECK(diff(narrow, version<std::uint64_t>{1, 0, 0}) == version_change::major);
+    CHECK(diff(version<std::uint64_t>{1, 2, 3}, version<std::uint8_t>{1, 2, 3, "rc"}) == version_change::patch);
   }
 
   SUBCASE("same version including prerelease returns none") {

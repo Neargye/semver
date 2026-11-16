@@ -97,14 +97,25 @@
 #  define SEMVER_CONSTEXPR_CORE inline
 #endif
 
+// MSVC 2019 C++20 cannot constant-evaluate version assignment or range_comparator destruction in templates.
+// Its flags are 0, but the keyword stays, as in 1.0.x: calls that need neither still evaluate.
+#if SEMVER_HAS_CONSTEXPR_CORE && defined(_MSC_VER) && _MSC_VER < 1930 && !defined(__clang__) && defined(__cpp_lib_optional) && __cpp_lib_optional >= 202106L
+#  define SEMVER_DETAIL_CONSTEXPR_MSVC2019 1
+#else
+#  define SEMVER_DETAIL_CONSTEXPR_MSVC2019 0
+#endif
+
 // clang-cl: MSVC STL overstates constexpr optional support.
-// MSVC 2019: cannot constant-evaluate assignment and destruction of version in templates.
 #if SEMVER_HAS_CONSTEXPR_CORE && defined(__cpp_lib_optional) && __cpp_lib_optional >= 202106L && !(defined(__clang__) && defined(_MSVC_STL_VERSION)) && !(defined(_MSC_VER) && !defined(__clang__) && _MSC_VER < 1930)
 #  define SEMVER_HAS_CONSTEXPR_OPTIONAL 1
 #  define SEMVER_CONSTEXPR_OPTIONAL constexpr
 #else
 #  define SEMVER_HAS_CONSTEXPR_OPTIONAL 0
-#  define SEMVER_CONSTEXPR_OPTIONAL inline
+#  if SEMVER_DETAIL_CONSTEXPR_MSVC2019
+#    define SEMVER_CONSTEXPR_OPTIONAL constexpr
+#  else
+#    define SEMVER_CONSTEXPR_OPTIONAL inline
+#  endif
 #endif
 
 // libstdc++ < 14 debug mode advertises constexpr vector but cannot evaluate it.
@@ -113,14 +124,12 @@
 #  define SEMVER_CONSTEXPR_RANGES constexpr
 #else
 #  define SEMVER_HAS_CONSTEXPR_RANGES 0
-#  define SEMVER_CONSTEXPR_RANGES inline
-#endif
-
-// MSVC 2019 still evaluates coerce, which builds its result without assignment, as 1.0.x did.
-#if SEMVER_HAS_CONSTEXPR_OPTIONAL || (SEMVER_HAS_CONSTEXPR_CORE && defined(_MSC_VER) && _MSC_VER < 1930 && !defined(__clang__) && defined(__cpp_lib_optional) && __cpp_lib_optional >= 202106L)
-#  define SEMVER_DETAIL_CONSTEXPR_COERCE constexpr
-#else
-#  define SEMVER_DETAIL_CONSTEXPR_COERCE inline
+// MSVC 2019 and libstdc++ debug mode keep the keyword, so constexpr callers still compile.
+#  if (SEMVER_DETAIL_CONSTEXPR_MSVC2019 || (SEMVER_HAS_CONSTEXPR_OPTIONAL && defined(__GLIBCXX__) && defined(_GLIBCXX_DEBUG))) && defined(__cpp_lib_constexpr_vector) && __cpp_lib_constexpr_vector >= 201907L
+#    define SEMVER_CONSTEXPR_RANGES constexpr
+#  else
+#    define SEMVER_CONSTEXPR_RANGES inline
+#  endif
 #endif
 
 #define SEMVER_HAS_CONSTEXPR SEMVER_HAS_CONSTEXPR_RANGES
@@ -506,7 +515,7 @@ namespace semver {
     friend class detail::version_parser;
 
   public:
-    version() = default; // default is 0.1.0, see semver.org FAQ §4
+    version() noexcept = default; // default is 0.1.0, see semver.org FAQ §4
 
     template <typename T1, typename T2, typename T3, detail::enable_if_component_sources_t<T1, T2, T3> = 0>
     SEMVER_CONSTEXPR_CORE version(T1 major, T2 minor, T3 patch) noexcept(detail::are_nothrow_component_casts_v<I1, I2, I3, T1, T2, T3>) : major_(detail::component_cast<I1>(major)), minor_(detail::component_cast<I2>(minor)), patch_(detail::component_cast<I3>(patch)) {}
@@ -641,7 +650,7 @@ namespace semver {
     premajor,    // major differs, newer version is a prerelease
     preminor,    // minor differs, newer version is a prerelease
     prepatch,    // patch differs, newer version is a prerelease
-    prerelease   // same major.minor.patch, only the prerelease differs
+    prerelease   // same major.minor.patch, both are prereleases
   };
 
 namespace detail {
@@ -690,7 +699,7 @@ constexpr int compare_lexicographically(std::string_view lhs, std::string_view r
 }
 
 constexpr int compare_numerically(std::string_view lhs, std::string_view rhs) noexcept {
-  // Parsing already rejected leading zeros.
+  // Callers pass numbers without leading zeros.
   if (lhs.size() != rhs.size())
     return lhs.size() < rhs.size() ? -1 : 1;
 
@@ -813,6 +822,37 @@ SEMVER_CONSTEXPR_CORE int compare_prerelease_tags(std::string_view lhs, std::str
     return 0;
 
   return lhs.empty() ? -1 : 1;
+}
+
+// As node-semver compareBuild: prerelease precedence, missing metadata first, numbers by value (leading zeros are
+// allowed here), then text, so only identical metadata compares equal.
+SEMVER_CONSTEXPR_CORE int compare_build_metadata(std::string_view lhs, std::string_view rhs) noexcept {
+  const auto skip_zeros = [](std::string_view id) {
+    while (id.size() > 1 && id.front() == '0')
+      id.remove_prefix(1);
+    return id;
+  };
+
+  auto lhs_rest = lhs;
+  auto rhs_rest = rhs;
+  while (!lhs_rest.empty() && !rhs_rest.empty()) {
+    const auto lhs_id = next_identifier(lhs_rest);
+    const auto rhs_id = next_identifier(rhs_rest);
+
+    const auto lhs_numeric = is_numeric_identifier(lhs_id);
+    const auto rhs_numeric = is_numeric_identifier(rhs_id);
+    if (lhs_numeric != rhs_numeric)
+      return lhs_numeric ? -1 : 1;
+
+    const auto cmp = lhs_numeric ? compare_numerically(skip_zeros(lhs_id), skip_zeros(rhs_id)) : compare_lexicographically(lhs_id, rhs_id);
+    if (cmp != 0)
+      return cmp;
+  }
+
+  if (lhs_rest.empty() != rhs_rest.empty())
+    return lhs_rest.empty() ? -1 : 1;
+
+  return compare_lexicographically(lhs, rhs);
 }
 
 // Range operand. nullopt marks an omitted or wildcard component.
@@ -1131,7 +1171,7 @@ template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
 }
 
 template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
-[[nodiscard]] SEMVER_CONSTEXPR_CORE bool valid(std::string_view str) {
+[[nodiscard]] SEMVER_CONSTEXPR_CORE bool valid(std::string_view str) noexcept {
   return str.size() <= SEMVER_MAX_INPUT_LENGTH && detail::version_parser::valid<I1, I2, I3>(str);
 }
 
@@ -1200,7 +1240,7 @@ template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
 
 // Permissive parsing with optional =/v prefixes, missing components, and leading zeros.
 template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
-[[nodiscard]] SEMVER_DETAIL_CONSTEXPR_COERCE std::optional<version<I1, I2, I3>> coerce(std::string_view str) {
+[[nodiscard]] SEMVER_CONSTEXPR_OPTIONAL std::optional<version<I1, I2, I3>> coerce(std::string_view str) {
   if (str.size() > SEMVER_MAX_INPUT_LENGTH)
     return std::nullopt;
 
@@ -1287,17 +1327,17 @@ std::basic_ostream<char, Traits>& operator<<(std::basic_ostream<char, Traits>& o
   return os << v.to_string().c_str();
 }
 
-// SemVer precedence with a lexicographic build-metadata tie-breaker.
+// SemVer precedence, then build metadata ordered like node-semver compareBuild.
 template <typename L1, typename L2, typename L3, typename R1, typename R2, typename R3>
 [[nodiscard]] SEMVER_CONSTEXPR_CORE int compare_with_build(const version<L1, L2, L3>& lhs, const version<R1, R2, R3>& rhs) noexcept {
   const auto c = detail::compare_parsed(lhs, rhs);
   if (c != 0)
     return c;
 
-  return detail::compare_lexicographically(lhs.build_metadata(), rhs.build_metadata());
+  return detail::compare_build_metadata(lhs.build_metadata(), rhs.build_metadata());
 }
 
-// Returns which component differs between lhs and rhs.
+// Returns which change leads from the older of lhs and rhs to the newer, as node-semver diff does.
 template <typename L1, typename L2, typename L3, typename R1, typename R2, typename R3>
 [[nodiscard]] SEMVER_CONSTEXPR_CORE version_change diff(const version<L1, L2, L3>& lhs, const version<R1, R2, R3>& rhs) noexcept {
   const auto cmp = detail::compare_parsed(lhs, rhs);
@@ -1305,6 +1345,16 @@ template <typename L1, typename L2, typename L3, typename R1, typename R2, typen
     return version_change::none;
 
   const auto pre = cmp > 0 ? lhs.is_prerelease() : rhs.is_prerelease();
+  if (!pre && (cmp > 0 ? rhs.is_prerelease() : lhs.is_prerelease())) {
+    // A release after a prerelease names the change that releases the older one: 1.2.3-rc to 1.2.3 is patch,
+    // 1.2.0-rc to 1.2.0 is minor, and 1.0.0-rc to any release is major.
+    const auto minor_zero = cmp > 0 ? rhs.minor() == 0 : lhs.minor() == 0;
+    const auto patch_zero = cmp > 0 ? rhs.patch() == 0 : lhs.patch() == 0;
+    if (minor_zero && patch_zero)
+      return version_change::major;
+    if (lhs.major() == rhs.major() && lhs.minor() == rhs.minor() && lhs.patch() == rhs.patch())
+      return patch_zero ? version_change::minor : version_change::patch;
+  }
 
   if (lhs.major() != rhs.major())
     return pre ? version_change::premajor : version_change::major;
@@ -2121,7 +2171,7 @@ template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
 // Same as parsing range_str into range_set<I1, I2, I3> and calling contains, but without storing the range.
 // The whole text is validated on every call. Pre-parse the range to check many versions.
 template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
-[[nodiscard]] SEMVER_CONSTEXPR_RANGES bool satisfies(const version<I1, I2, I3>& v, std::string_view range_str, prerelease_policy policy = prerelease_policy::exclude) {
+[[nodiscard]] SEMVER_CONSTEXPR_RANGES bool satisfies(const version<I1, I2, I3>& v, std::string_view range_str, prerelease_policy policy = prerelease_policy::exclude) noexcept {
   if (range_str.size() > SEMVER_MAX_INPUT_LENGTH)
     return false;
 
@@ -2233,6 +2283,12 @@ template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
 [[nodiscard]] SEMVER_CONSTEXPR_OPTIONAL std::optional<version<I1, I2, I3>> inc(const version<I1, I2, I3>& v, version_change change, std::string_view pre = {}) {
   if (!pre.empty() && (change == version_change::major || change == version_change::minor || change == version_change::patch))
     return std::nullopt;
+
+  // As in node-semver, a prerelease whose lower components are already zero is released instead of bumped:
+  // 1.2.3-rc gives 1.2.3 for patch, 1.2.0-rc gives 1.2.0 for minor, 1.0.0-rc gives 1.0.0 for major.
+  if (!v.prerelease_tag().empty() && (change == version_change::patch || (change == version_change::minor && v.patch() == I3{}) ||
+                                      (change == version_change::major && v.minor() == I2{} && v.patch() == I3{})))
+    return version<I1, I2, I3>{v.major(), v.minor(), v.patch()};
 
   version<I1, I2, I3> base;
   switch (change) {
@@ -2354,7 +2410,7 @@ namespace literals {
 #undef SEMVER_DETAIL_RAISE
 #undef SEMVER_CONSTEXPR_CORE
 #undef SEMVER_CONSTEXPR_OPTIONAL
-#undef SEMVER_DETAIL_CONSTEXPR_COERCE
+#undef SEMVER_DETAIL_CONSTEXPR_MSVC2019
 #undef SEMVER_CONSTEXPR_RANGES
 #undef SEMVER_THREE_WAY_COMPARISON
 
@@ -2362,7 +2418,7 @@ namespace std {
   template <typename I1, typename I2, typename I3>
   struct hash<semver::version<I1, I2, I3>> {
     std::size_t operator()(const semver::version<I1, I2, I3>& v) const noexcept {
-      // Build metadata is excluded by SemVer §10.
+      // Ignores build metadata (§10). Components hash as uint64_t, so equal versions of any types hash equally.
 #if SIZE_MAX > UINT32_MAX
       static constexpr auto hash_combine_constant = std::size_t{0x9e3779b97f4a7c15ULL};
 #else
@@ -2371,9 +2427,9 @@ namespace std {
       static constexpr auto hash_combine = [](std::size_t seed, std::size_t value) noexcept -> std::size_t {
         return seed ^ (value + hash_combine_constant + (seed << 6) + (seed >> 2));
       };
-      auto h = std::hash<I1>{}(v.major());
-      h = hash_combine(h, std::hash<I2>{}(v.minor()));
-      h = hash_combine(h, std::hash<I3>{}(v.patch()));
+      auto h = std::hash<std::uint64_t>{}(v.major());
+      h = hash_combine(h, std::hash<std::uint64_t>{}(v.minor()));
+      h = hash_combine(h, std::hash<std::uint64_t>{}(v.patch()));
       h = hash_combine(h, std::hash<std::string_view>{}(v.prerelease_tag()));
       return h;
     }

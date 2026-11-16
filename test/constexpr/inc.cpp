@@ -18,6 +18,7 @@ static_assert([] {
 static_assert(inc(version<>{1, 2, 3, "alpha.9"}, version_change::prerelease) == version<>{1, 2, 3, "alpha.10"});
 static_assert(version<>{1, 2, 3, "rc.1"} < version<>{1, 2, 3, "rc.2"} && version<>{1, 2, 3, "rc.1"} == version<>{1, 2, 3, "rc.1"});
 static_assert(inc(version<>{1, 2, 3}, version_change::minor) == version<>{1, 3, 0});
+static_assert(inc(version<>{1, 2, 3, "rc.1"}, version_change::patch) == version<>{1, 2, 3});
 static_assert([] {
   const auto v = inc(version<>{1, 2, 3, "alpha.1"}, version_change::prerelease, "alpha");
   return v == version<>{1, 2, 3, "alpha.2"} && !inc(version<>{1, 2, 3, "beta"}, version_change::prerelease, "alpha");
@@ -27,5 +28,6 @@ static_assert([] {
 TEST_CASE("constexpr first use: inc") {
   CHECK(inc(version<>{1, 2, 3, "alpha.9"}, version_change::prerelease) == version<>{1, 2, 3, "alpha.10"});
   CHECK(inc(version<>{1, 2, 3}, version_change::minor) == version<>{1, 3, 0});
+  CHECK(inc(version<>{1, 2, 3, "rc.1"}, version_change::patch) == version<>{1, 2, 3});
   CHECK(inc(version<>{1, 2, 3, "alpha.1"}, version_change::prerelease, "alpha") == version<>{1, 2, 3, "alpha.2"});
 }
