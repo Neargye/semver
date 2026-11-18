@@ -751,8 +751,9 @@ TEST_CASE("range utility candidates agree with bounded exhaustive search") {
 
 static_assert(noexcept(std::declval<const semver::range_set<>&>().contains(
   std::declval<const semver::version<std::uint64_t>&>())));
-static_assert(noexcept(semver::satisfies(std::declval<const semver::version<std::uint8_t>&>(), ">=1.0.0")));
-static_assert(noexcept(semver::diagnose_range(">=1.0.0")));
+// libc++ does not declare string_view(const char*) noexcept, so the checks pass a string_view.
+static_assert(noexcept(semver::satisfies(std::declval<const semver::version<std::uint8_t>&>(), std::string_view{})));
+static_assert(noexcept(semver::diagnose_range(std::string_view{})));
 
 namespace {
 
@@ -899,7 +900,7 @@ TEST_CASE("documented differences from node-semver") {
   SUBCASE("forms that node-semver accepts are rejected") {
     semver::range_set<> rs;
     REQUIRE(semver::parse("1.2.3", rs));
-    for (const auto text : {"", " ", "1.2.3 ||", "~=1.2", "> =1.2.3", "~1.x.3", "1.x.x-alpha", "1.2+b", "1.x+b", "vx", "vv1.2.3"}) {
+    for (const auto text : {"", " ", "1.2.3 ||", "~>=1.2", "> =1.2.3", "~1.x.3", "1.x.x-alpha", "1.2+b", "1.x+b", "vx", "vv1.2.3"}) {
       CAPTURE(text);
       CHECK(semver::parse(text, rs).ec == std::errc::invalid_argument);
     }
@@ -910,12 +911,28 @@ TEST_CASE("documented differences from node-semver") {
     CHECK(rs.contains(ver("1.2.3")));
   }
 
-  SUBCASE("caret and tilde keep their include lower bounds") {
-    CHECK(range("^0.2.3").contains(ver("0.2.3-alpha"), include));
-    CHECK(range("^0.0.1").contains(ver("0.0.1-alpha"), include));
-    CHECK_FALSE(range("~1.2").contains(ver("1.2.0-alpha"), include));
-    CHECK_FALSE(range("~1").contains(ver("1.0.0-alpha"), include));
-    CHECK_FALSE(range("~1.2.x").contains(ver("1.2.0-alpha"), include));
+  SUBCASE("caret and tilde include lower bounds follow node-semver 7.8.5") {
+    CHECK_FALSE(range("^0.2.3").contains(ver("0.2.3-alpha"), include));
+    CHECK_FALSE(range("^0.0.1").contains(ver("0.0.1-alpha"), include));
+    CHECK(range("~1.2").contains(ver("1.2.0-alpha"), include));
+    CHECK(range("~1").contains(ver("1.0.0-alpha"), include));
+    CHECK(range("~1.2.x").contains(ver("1.2.0-alpha"), include));
+    // The default policy is unchanged.
+    CHECK_FALSE(range("~1.2").contains(ver("1.2.0-alpha")));
+    CHECK(range("^0.2.3").contains(ver("0.2.3")));
+    CHECK(semver::min_version(range("~1.2"), include) == ver("1.2.0-0"));
+    CHECK(semver::min_version(range("^0.2.3"), include) == ver("0.2.3"));
+    CHECK(range("~0").contains(ver("0.0.0-alpha"), include));
+    CHECK(range("~0.0").contains(ver("0.0.0-alpha"), include));
+    CHECK(range("~v1.2").contains(ver("1.2.0-alpha"), include));
+    CHECK_FALSE(range("^v0.2.3+build").contains(ver("0.2.3-alpha"), include));
+    // intersects follows the same bounds.
+    CHECK_FALSE(semver::intersects(range("^0.2.3"), range("<0.2.3"), include));
+    CHECK(semver::intersects(range("~1.2"), range("<1.2.0"), include));
+    CHECK_FALSE(semver::intersects(range("~1.2"), range("<1.2.0")));
+    // The old meaning of ^0.2.3 under both policies.
+    CHECK(range("0.2.3 - 0.2").contains(ver("0.2.3-alpha"), include));
+    CHECK_FALSE(range("0.2.3 - 0.2").contains(ver("0.2.3-alpha")));
   }
 
   SUBCASE("a wildcard branch does not absorb other branches") {

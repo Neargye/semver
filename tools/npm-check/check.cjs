@@ -95,7 +95,7 @@ const edge = [
   '1.2.3+b+c', '1.2.3 +b', '+b', 'v=1', '=v=1', '1.2.3-rev1+b', '1.2.3-v2+b', '~v1.2.3-rc.v1+meta',
   '1.2.3 - 2.3.4', '1.2 - 2', '* - 1.2.3', '1.2.3-2.3.4', '=1.2.3 - 2', '=1 - 2', '1 - =2', '1.2.3-alpha - 2', '1 - 2.0.0-rc.1', '0 - 0.0.0-beta',
   '0.0.0 - 1', '1.x - 2.x.x', '1.2.3 - *', '* - *', '2 - 1', '1 - 2 || 3', '>=1 1 - 2', '1 - 2 <3', '1 -2', '1- 2', '1 - 2 - 3', 'v1 - v2',
-  '1.2.3+b - 2', '1.2.3 - 4294967295.0.0', '4294967295 - 5', '1.2.3  -   2.3.4', '~>1.2', '~=1.2', '==1.2.3', '>=1.2, <2', '>= 1.2.3', '> =1.2.3',
+  '1.2.3+b - 2', '1.2.3 - 4294967295.0.0', '4294967295 - 5', '1.2.3  -   2.3.4', '~>1.2', '~=1.2', '~> 1.2', '~>=1.2', '1.2.3 - =v2', '=1.2 - =2', '1 - =2.3.4', '1 - =2.3.4-rc.1', '=1.2.3 - 2', '==1.2.3', '>=1.2, <2', '>= 1.2.3', '> =1.2.3',
   '>=1.2.3<2', '1.2.3 ||', '|| 1.2.3', '1.2.3 || || 2.0.0', '1.2.3 | 2.0.0', '!=1.2.3', '!=1.2', '^ 1.2', '~ 1.2', '01.2.3',
   '1.2.3-01', '1.2.3-', '1.2.3-alpha..1', '1.2.3-al_pha', '  1.2.3  ', '>=1.2.3  <2.0.0', '1.2.3||2.0.0', '>1.2.3-alpha.0',
   '^0.0.0-0', '~0.0.0-0', '<0.0.0', '<0.0.0-0', '>*', '<*', '>=*', '=*', '^*', '~*', '>x', '~1.x.3', '^*.1', '1.x.x-alpha', '>=1.x.x', '^x.x','<=1.x', '>1.2', '<=1.2', '=1.2',
@@ -138,8 +138,11 @@ const ranges = [...new Set([...singles, ...edge, ...generated])];
 // Known causes are documented in README.md and doc/reference.md.
 const OUT_OF_RANGE = 34;
 function acceptanceCause(r, ourEc, npmAccepts) {
-  if (!npmAccepts)
-    return /(^|\s)!=/.test(r) ? '!= is an extension of this library' : null;
+  if (!npmAccepts) {
+    if (/(^|\s)!=/.test(r))
+      return '!= is an extension of this library';
+    return /(^|\|\|)\s*=\s*v?\d+\.\d+\.\d+\S*\s+-\s|\s-\s+=\s*v?\d+\.\d+\.\d+(?![-.\d])/.test(r) ? '= before a complete hyphen end' : null;
+  }
   if (ourEc === OUT_OF_RANGE) {
     // Include shorthand-generated bounds, not just the components written in the input.
     const overflow = new npm.Range(r).set.some((branch) => branch.some(({ semver: v }) =>
@@ -150,10 +153,8 @@ function acceptanceCause(r, ourEc, npmAccepts) {
     return 'empty input or empty || branch';
   if (/(^|[\s=<>~^|])v(v|[*xX])/.test(r))
     return 'v before a wildcard or a second v';
-  if (/(^|\|\|)\s*=\S*\s+-\s|\s-\s+=/.test(r))
-    return '= on a hyphen range end';
-  if (/~[>=]/.test(r))
-    return '~> and ~=';
+  if (/~>=|~\s+[>=]/.test(r))
+    return '~>= or whitespace after ~';
   if (/[<>=]\s+=/.test(r))
     return 'whitespace inside an operator';
   if (/(^|[\s=<>~^|])v?(?!\d+\.\d+\.\d+)[\dxX*][\dxX*.]*\+/.test(r))
@@ -168,7 +169,7 @@ function acceptanceCause(r, ourEc, npmAccepts) {
 }
 
 const branchesOf = (r) => r.split(/\s*\|\|\s*/);
-const hyphenOf = (b) => /^\s*(\S+)\s+-\s+(\S+)\s*$/.exec(b);
+const hyphenOf = (b) => /^\s*=?\s*(\S+)\s+-\s+=?\s*(\S+)\s*$/.exec(b);
 const comparatorsOf = (b) => b.trim().split(/\s+/).reduce((acc, t) => {
   if (acc.length && /^[<>=~^]+$/.test(acc[acc.length - 1]))
     acc[acc.length - 1] += t;
@@ -195,25 +196,11 @@ const isZeroPrerelease = (v) => {
   const p = npm.parse(v);
   return p.major === 0 && p.minor === 0 && p.patch === 0 && p.prerelease.length > 0;
 };
-// Include policy: caret with major 0 starts at -0, partial tilde keeps its release lower bound.
-function includeBounds(c) {
-  // A v prefix and build metadata do not change the bounds.
-  c = c.replace(/^([<>=~^]*)v(?=\d)/, '$1').replace(/\+[0-9A-Za-z.-]*$/, '');
-  if (/^\^0\.\d+\.\d+$/.test(c))
-    return c + '-0';
-  // A wildcard component counts as omitted: ~1.2.x is ~1.2.
-  const t = /^~(\d+)(?:\.(\d+))?$/.exec(c.replace(/(\.[*xX])+$/, ''));
-  if (!t)
-    return c;
-  const major = BigInt(t[1]);
-  return t[2] === undefined ? `>=${major}.0.0 <${major + 1n}.0.0-0` : `>=${major}.${t[2]}.0 <${major}.${BigInt(t[2]) + 1n}.0-0`;
-}
 // Expected answer of this library: node-semver per || branch (node-semver lets a * branch absorb the others),
-// adjusted by the documented bound differences. A difference is explained only if this library gives that answer.
+// adjusted by the documented 0.0.0 lower bound under the default policy. A difference is explained only if this
+// library gives that answer.
 function expectedMatch(r, v, include) {
-  return branchesOf(r).some((b) => include
-    ? npmTest(comparatorsOf(b).map(includeBounds).join(' '), v, true)
-    : npmTest(b, v, false) && !(keepsZeroBound(b) && isZeroPrerelease(v)));
+  return branchesOf(r).some((b) => npmTest(b, v, include) && (include || !(keepsZeroBound(b) && isZeroPrerelease(v))));
 }
 function matchCause(r, v, include, ours) {
   const bs = branchesOf(r);
@@ -222,7 +209,7 @@ function matchCause(r, v, include, ours) {
   if (ours !== model || ours === npmTest(r, v, include))
     return null;
   if (model !== perBranch)
-    return include ? 'caret and tilde include lower bounds' : 'node-semver drops a 0.0.0 lower bound';
+    return 'node-semver drops a 0.0.0 lower bound';
   return 'a * branch absorbs other branches in node-semver';
 }
 // All differences at the given versions must be explained, and there must be at least one.

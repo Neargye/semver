@@ -21,9 +21,10 @@ static_assert(to_chars_result{nullptr, std::errc{}});
 static_assert(!to_chars_result{nullptr, std::errc::value_too_large});
 static_assert(noexcept(bool(from_chars_result{})));
 static_assert(noexcept(bool(to_chars_result{})));
-static_assert(noexcept(valid("1.2.3")));
-static_assert(noexcept(valid<std::uint8_t>("1.2.3")));
-static_assert(noexcept(diagnose("1.2.3")));
+// libc++ does not declare string_view(const char*) noexcept, so the checks pass a string_view.
+static_assert(noexcept(valid(std::string_view{})));
+static_assert(noexcept(valid<std::uint8_t>(std::string_view{})));
+static_assert(noexcept(diagnose(std::string_view{})));
 
 TEST_CASE("full parse and format results convert to bool explicitly") {
   version<> v;
@@ -72,18 +73,29 @@ TEST_CASE("inc preserves the documented increment rules") {
     {"1.2.3", version_change::prerelease, "", "1.2.4-0"},
     {"1.2.3-alpha.1", version_change::prerelease, "", "1.2.3-alpha.2"},
     {"1.2.3-beta", version_change::prerelease, "", "1.2.3-beta.0"},
-    {"1.2.3", version_change::premajor, "alpha", "2.0.0-alpha"},
-    {"1.2.3", version_change::premajor, "beta", "2.0.0-beta"},
-    {"1.2.3", version_change::preminor, "rc.1", "1.3.0-rc.1"},
-    {"1.2.3", version_change::prepatch, "alpha", "1.2.4-alpha"},
-    {"1.0.0-alpha.1", version_change::prerelease, "beta", "1.0.0-beta"},
-    {"1.2.3-alpha", version_change::prerelease, "alpha.1", "1.2.3-alpha.1"},
+    {"1.2.3", version_change::premajor, "alpha", "2.0.0-alpha.0"},
+    {"1.2.3", version_change::premajor, "beta", "2.0.0-beta.0"},
+    {"1.2.3", version_change::preminor, "rc.1", "1.3.0-rc.1.0"},
+    {"1.2.3", version_change::prepatch, "alpha", "1.2.4-alpha.0"},
+    {"1.2.3", version_change::prerelease, "alpha", "1.2.4-alpha.0"},
+    {"1.0.0-alpha.1", version_change::prerelease, "beta", "1.0.0-beta.0"},
+    {"1.2.3-alpha", version_change::prerelease, "alpha.1", "1.2.3-alpha.1.0"},
     {"1.2.3-alpha.1", version_change::prerelease, "alpha", "1.2.3-alpha.2"},
     {"1.2.3-alpha.9", version_change::prerelease, "alpha", "1.2.3-alpha.10"},
     {"1.2.3-alpha", version_change::prerelease, "alpha", "1.2.3-alpha.0"},
-    {"1.2.3-alpha.beta", version_change::prerelease, "alpha", "1.2.3-alpha.beta.0"},
-    {"1.2.3-alpha.1", version_change::prerelease, "alpha.1", "1.2.3-alpha.2"},
-    {"1.2.3-1", version_change::prerelease, "1", "1.2.3-2"},
+    {"1.2.3-alpha.1", version_change::prerelease, "alpha.1", "1.2.3-alpha.1.0"},
+    {"1.2.3-1", version_change::prerelease, "1", "1.2.3-1.0"},
+    {"1.2.3-alpha.1.beta", version_change::prerelease, "", "1.2.3-alpha.2.beta"},
+    {"1.2.3-alpha.1.beta", version_change::prerelease, "alpha", "1.2.3-alpha.2.beta"},
+    {"1.2.3-alpha.beta.1", version_change::prerelease, "", "1.2.3-alpha.beta.2"},
+    {"1.2.3-alpha.beta", version_change::prerelease, "", "1.2.3-alpha.beta.0"},
+    {"1.2.3-alpha.9.beta", version_change::prerelease, "", "1.2.3-alpha.10.beta"},
+    {"1.2.3-9.alpha", version_change::prerelease, "", "1.2.3-10.alpha"},
+    {"1.2.3-a.999999999999999999999999999999.b", version_change::prerelease, "", "1.2.3-a.1000000000000000000000000000000.b"},
+    {"1.0.0-9007199254740991", version_change::prerelease, "", "1.0.0-9007199254740992"},
+    {"1.2.3-alpha.beta.1", version_change::prerelease, "alpha.beta", "1.2.3-alpha.beta.2"},
+    {"1.2.3-1.5", version_change::prerelease, "1", "1.2.3-1.6"},
+    {"1.2.3-rc.1", version_change::preminor, "rc", "1.3.0-rc.0"},
     {"1.2.3-rc.1+build", version_change::prerelease, "rc", "1.2.3-rc.2"},
     {"1.2.3-rc.1+build", version_change::major, "", "2.0.0"},
     {"1.2.3-rc.1+build", version_change::minor, "", "1.3.0"},
@@ -141,6 +153,9 @@ TEST_CASE("inc rejects a prerelease tag that would not increase the version") {
     {"1.2.3-alpha.beta", "alpha.alpha"},
     {"1.2.3-rc.1", "beta.0"},
     {"1.2.3-1", "0"},
+    {"1.2.3-alpha.beta", "alpha"},
+    {"1.2.3-alpha.beta.1", "alpha"},
+    {"1.2.3-alpha.1e5", "alpha"},
   };
   for (const auto& c : cases) {
     CAPTURE(c.input);
@@ -197,6 +212,11 @@ TEST_CASE("inc() returns nullopt on integer overflow") {
     const auto r = inc(v, version_change::prerelease);
     REQUIRE(r.has_value());
     CHECK(r->to_string() == "1.2.255-alpha.2");
+  }
+
+  SUBCASE("prerelease with a tag at the maximum patch") {
+    CHECK_FALSE(inc(version<uint8_t>{uint8_t{1}, uint8_t{2}, uint8_t{255}}, version_change::prerelease, "rc"));
+    CHECK(inc(version<uint8_t>{uint8_t{1}, uint8_t{2}, uint8_t{255}, "rc"}, version_change::prerelease, "rc") == version<uint8_t>{uint8_t{1}, uint8_t{2}, uint8_t{255}, "rc.0"});
   }
 
   SUBCASE("releasing a prerelease at the maximum does not overflow") {

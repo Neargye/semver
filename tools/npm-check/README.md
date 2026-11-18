@@ -2,7 +2,7 @@
 
 Differential check of `include/semver.hpp` against a pinned [node-semver](https://github.com/npm/node-semver) (`package.json`, `package-lock.json`). It compares range acceptance, matching with both prerelease policies, `min_version`, and `intersects` on about 3 800 fixed and generated ranges.
 
-node-semver is an oracle for acceptance and matching where the two languages agree. Differences must follow the [documented semantics](../../doc/reference.md#differences-from-node-semver), otherwise the check exits with 1. Overflow exceptions require an unrepresentable bound. Matching uses node-semver per OR branch with the documented bound adjustments. Query checks also search a bounded set of witnesses, so a passing run is not an exhaustive proof.
+node-semver is an oracle for acceptance and matching where the two languages agree. Differences must follow the [documented semantics](../../doc/reference.md#differences-from-node-semver), otherwise the check exits with 1. Overflow exceptions require an unrepresentable bound. Matching uses node-semver per OR branch, adjusted for the documented `0.0.0` lower bound under the default policy. Query checks also search a bounded set of witnesses, so a passing run is not an exhaustive proof.
 
 Requires Node.js 18 or newer and a C++17 compiler. From this directory:
 

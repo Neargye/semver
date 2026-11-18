@@ -291,7 +291,7 @@ TEST_CASE("serialization preserves canonical text") {
 
 TEST_CASE("range_set text form") {
   SUBCASE("expanded comparators that parse back to the same comparators") {
-    constexpr std::array<std::pair<std::string_view, std::string_view>, 34> cases = {{
+    constexpr std::array<std::pair<std::string_view, std::string_view>, 35> cases = {{
       {"1.2.3", "1.2.3"},
       {"=1.2.3-alpha.1", "1.2.3-alpha.1"},
       {"  >=1.2.3   <2.0.0 ", ">=1.2.3 <2.0.0"},
@@ -308,21 +308,22 @@ TEST_CASE("range_set text form") {
       {">1.2", ">=1.3"},
       {"<=1.2", "<1.3.0-0"},
       {"<2", "<2.0.0-0"},
-      {"~1.2", ">=1.2.0 <1.3.0-0"},
+      {"~1.2", ">=1.2 <1.3.0-0"},
+      {"~1.2.3", ">=1.2.3 <1.3.0-0"},
       {"~1.2.3-beta", ">=1.2.3-beta <1.3.0-0"},
       {"^1.2.3", ">=1.2.3 <2.0.0-0"},
       {"^1.2", ">=1.2 <2.0.0-0"},
       {"^0", ">=0 <1.0.0-0"},
       {"^0.2", ">=0.2 <0.3.0-0"},
-      {"^0.2.3", "^0.2.3"},
-      {"^0.0.3", "^0.0.3"},
+      {"^0.2.3", ">=0.2.3 <0.3.0-0"},
+      {"^0.0.3", ">=0.0.3 <0.0.4-0"},
       {"^0.2.3-beta", ">=0.2.3-beta <0.3.0-0"},
-      {"^0.2.3 ^0.2.4", "^0.2.3 ^0.2.4"},
+      {"^0.2.3 ^0.2.4", ">=0.2.3 <0.3.0-0 >=0.2.4 <0.3.0-0"},
       {"1.2.3 - 2.3.4", "1.2.3 - 2.3.4"},
       {"1.2.3 - 2", "1.2.3 - 2"},
       {"1.2.3 - 2.3", "1.2.3 - 2.3"},
       {"1.2.3 - *", "1.2.3 - *"},
-      {"0.2.3 - 0.2", "^0.2.3"},
+      {"0.2.3 - 0.2", "0.2.3 - 0.2"},
       {"1.2.0 - 2", ">=1.2 <3.0.0-0"},
       {"v1.2.3+build || >=2.0.0-alpha+b <3", "1.2.3 || >=2.0.0-alpha <3.0.0-0"},
       {"1.2.3||2.0.0", "1.2.3 || 2.0.0"},
@@ -362,19 +363,19 @@ TEST_CASE("range_set text form") {
   SUBCASE("component types") {
     const auto small = semver::try_parse_range<std::uint8_t>("^0.0.254 || 255.255 - 255.255.255 || 0.254.1 - 255.254");
     REQUIRE(small);
-    CHECK(small->to_string() == "^0.0.254 || >=255.255 <=255.255.255 || 0.254.1 - 255.254");
+    CHECK(small->to_string() == ">=0.0.254 <0.0.255-0 || >=255.255 <=255.255.255 || 0.254.1 - 255.254");
     const auto wide = semver::try_parse_range<std::uint64_t>(">=18446744073709551615.18446744073709551615.18446744073709551615");
     REQUIRE(wide);
     CHECK(wide->to_string() == ">=18446744073709551615.18446744073709551615.18446744073709551615");
     const auto mixed = semver::try_parse_range<std::uint8_t, std::uint16_t, std::uint64_t>("^0.65534.1");
     REQUIRE(mixed);
-    CHECK(mixed->to_string() == "^0.65534.1");
+    CHECK(mixed->to_string() == ">=0.65534.1 <0.65535.0-0");
   }
 
   SUBCASE("to_chars follows std::to_chars conventions") {
     const auto range = semver::try_parse_range("^0.2.3 || 1.2");
     REQUIRE(range);
-    constexpr std::string_view expected = "^0.2.3 || >=1.2 <1.3.0-0";
+    constexpr std::string_view expected = ">=0.2.3 <0.3.0-0 || >=1.2 <1.3.0-0";
     std::array<char, 40> buf{};
     auto result = semver::to_chars(buf.data(), buf.data() + buf.size(), *range);
     REQUIRE(result.ec == std::errc{});
@@ -405,7 +406,7 @@ TEST_CASE("range_set text form") {
     REQUIRE(range);
     std::ostringstream os;
     os << *range;
-    CHECK(os.str() == "1.2.3 - 2 || >=3.1.0 <3.2.0-0");
+    CHECK(os.str() == "1.2.3 - 2 || >=3.1 <3.2.0-0");
     static_assert(is_stream_insertable_v<std::ostringstream, semver::range_set<>>);
     static_assert(!is_stream_insertable_v<std::wostringstream, semver::range_set<>>);
   }

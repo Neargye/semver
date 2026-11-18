@@ -11,9 +11,9 @@ The API requires C++17. See [limitations](limitations.md) for input limits and [
 ## Synopsis
 
 - [`version`](#version) represents and transforms a semantic version.
+- [Result types](#result-types) and [diagnostics](#diagnostics) report parse errors and their positions.
 - [Parsing](#parsing) validates, cleans, or coerces version strings.
 - [Comparison](#comparison) implements SemVer precedence and reports version changes.
-- [Result types](#result-types) and [diagnostics](#diagnostics) report parse errors and their positions.
 - [Serialization](#serialization) writes versions to strings, buffers, streams, and formatters.
 - [Ranges](#ranges) parses and evaluates version constraints.
 - [Incrementing](#incrementing) applies release and prerelease increments.
@@ -67,7 +67,7 @@ const auto rc = semver::try_make(1, 2, 3, "rc.1"); // 1.2.3-rc.1
 const auto bad = semver::try_make(1, 2, 3, "01");  // std::nullopt: leading zero
 ```
 
-Component types are not deduced from the arguments: they are `std::uint32_t` unless given explicitly, as with `try_parse`.
+Component types are not deduced from the arguments: they are `std::uint32_t` unless given explicitly, as with `try_parse`. `try_make(5000000000ull, 0, 0)` is therefore `std::nullopt`, while `version{5000000000ull, 0, 0}` deduces an `unsigned long long` major. Give only `I1`, `I2`, and `I3` explicitly. The other template parameters are deduced from the arguments and are not part of the interface.
 
 Versions can be copied and moved.
 
@@ -196,9 +196,9 @@ bool valid(std::string_view input) noexcept;
 All parsing respects the component types and `SEMVER_MAX_INPUT_LENGTH`.
 
 - `parse` requires the whole string to be valid.
-- `from_chars` reads the longest SemVer prefix, and `ptr` points past it. If no complete version prefix exists, it returns `invalid_argument` with `ptr == first`. A component that overflows its type gives `result_out_of_range` with `ptr` at the end of the prefix it read. Check `ptr == last` when the whole input must be a version: `"1.2.3-rc.01"` succeeds as `1.2.3-rc.0` with `ptr` before the final `1`.
+- `from_chars` reads the longest SemVer prefix, and `ptr` points past it. If no complete version prefix exists, it returns `invalid_argument` with `ptr == first`. A component that overflows its type gives `result_out_of_range` with `ptr` at the end of the prefix it read. Check `ptr == last` when the whole input must be a version: `"1.2.3-rc.01"` succeeds as `1.2.3-rc.0` with `ptr` before the final `1`. `SEMVER_MAX_INPUT_LENGTH` applies to the whole range `[first, last)`, not only to the prefix: a 600-byte buffer that starts with `"1.2.3 "` gives `value_too_large` with `ptr == first`. Pass a `last` no further than `first + semver::max_input_length` when the version is at the start of a longer buffer.
 - `try_parse` returns `std::nullopt` on a parse error.
-- `from_string` throws `std::system_error` on a parse error.
+- `from_string` throws `std::system_error` on a parse error. Its `code()` holds the `ec` of `parse`. See [Exceptions](limitations.md#exceptions) for the other throwing operations.
 - `valid` checks whether the whole string is valid and fits the chosen limits.
 
 `parse` and `from_chars` leave `output` unchanged on failure. Parsing may allocate, and allocation exceptions propagate to the caller.
@@ -219,11 +219,16 @@ std::optional<version<I1, I2, I3>> clean(std::string_view input);
 
 template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
 std::optional<version<I1, I2, I3>> coerce(std::string_view input);
+
+enum class coerce_mode : std::uint8_t { start, search };
+
+template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
+std::optional<version<I1, I2, I3>> coerce(std::string_view input, coerce_mode mode);
 ```
 
 `clean` removes outer ASCII whitespace (spaces, tabs, and line breaks, as in ranges), an optional `=`, and an optional `v`/`V`, in that order. Whitespace between prefixes is allowed. It then parses strictly, so `clean("v1.2.3\n")` gives `1.2.3`.
 
-`coerce` skips the same leading whitespace and prefixes, accepts leading zeros in the numeric components, and fills missing minor or patch components with zero. It reads from the start and ignores trailing text after the components. It keeps the prerelease and build metadata only when the whole rest of the text is a valid suffix, trailing whitespace included. Otherwise it returns only `MAJOR.MINOR.PATCH`, and that release compares greater than the prerelease it came from:
+`coerce` skips the same leading whitespace and prefixes, accepts leading zeros in the numeric components, and fills missing minor or patch components with zero. It reads from the start and ignores trailing text after the components. It keeps the prerelease and build metadata only when they are valid and nothing follows them, not even whitespace. Otherwise it returns only `MAJOR.MINOR.PATCH`, and that release compares greater than the prerelease it came from:
 
 ```cpp
 const auto a = semver::coerce("1.2.3-rc.1+b");   // 1.2.3-rc.1+b
@@ -234,7 +239,31 @@ const auto d = semver::coerce("1.2 is current"); // 1.2.0
 
 Use `clean` for Git tags and user input such as `v1.2.3`, and `coerce` for partial or zero-padded versions such as `1.2` or `01.07.02`, instead of trimming the text by hand. Where the prerelease matters, prefer `clean` or `parse`, which reject such input instead of dropping the suffix.
 
-`coerce` does not search for a version inside text. Remove a prefix such as `refs/tags/` or `pkg@` first. Output of `git describe` such as `v1.2.3-4-gabc1234` is a valid prerelease that sorts below `1.2.3`, so keep only the part before `-<count>-g<hash>`.
+Prefixes and whitespace accepted before `1.2.3`, compared with range operands:
+
+| Input | `parse`, `valid` | `clean`, `coerce` | `coerce_mode::search` | Range operand |
+| --- | --- | --- | --- | --- |
+| `1.2.3` | yes | yes | yes | yes |
+| `1.2.3` with outer ASCII whitespace | no | yes | yes | yes |
+| `v1.2.3` | no | yes | yes | yes |
+| `V1.2.3` | no | yes | yes | no |
+| `=1.2.3`, `=v1.2.3`, `= 1.2.3` | no | yes | yes | yes |
+| `v 1.2.3`, `= v 1.2.3` | no | yes | yes | no |
+| `v=1.2.3`, `vv1.2.3`, `==1.2.3` | no | no | yes | no |
+
+`coerce_mode::search` finds `1.2.3` after any text, so it accepts every row.
+
+By default `coerce` does not search for a version inside text, and `coerce(input, coerce_mode::start)` is the same call. `coerce_mode::search` reads from each number that does not follow a digit, as node-semver does, and returns the first result. A major that overflows or does not fit the component type is skipped, and the search continues. A minor or patch that does not fit ends the version there. `SEMVER_MAX_INPUT_LENGTH` limits the whole text, so cut a long log line before searching it:
+
+```cpp
+using semver::coerce_mode;
+const auto e = semver::coerce("refs/tags/v1.2.3", coerce_mode::search);           // 1.2.3
+const auto f = semver::coerce("pkg@1.2.3-rc.1", coerce_mode::search);             // 1.2.3-rc.1
+const auto g = semver::coerce<std::uint8_t>("v300 or 1.2", coerce_mode::search);  // 1.2.0
+const auto h = semver::coerce<std::uint8_t>("1.300.2", coerce_mode::search);      // 1.0.0
+```
+
+`clean` reads `git describe` output such as `v1.2.3-4-gabc1234` as the prerelease `1.2.3-4-gabc1234`, which sorts below `1.2.3`. To get the tagged version, remove `-<count>-g<hash>` first.
 
 ```cpp
 const auto strict = semver::try_parse("1.0"); // std::nullopt: strict parsing requires MAJOR.MINOR.PATCH
@@ -328,9 +357,9 @@ Range bounds must fit the `range_set` component types. Versions tested against a
 Separate constraints with whitespace to require all of them (AND). Join branches with `||` to accept either (OR). All ASCII whitespace is accepted around ranges, between constraints, and after operators. Empty input and empty `||` branches are invalid.
 
 - Use a complete version (`1.2.3`) or a partial version (`1` or `1.2`). Components are decimal integers without leading zeros.
-- Comparison operators, `~`, and `^` accept complete or partial versions, except `!=`, which requires a complete version.
+- Comparison operators, `~`, and `^` accept complete or partial versions, except `!=`, which requires a complete version. `~>` and `~=` are spellings of `~`.
 - `*`, `x`, and `X` replace a component and every component after it: `1.x`, `1.2.*`, `1.x.x`, or `*.*.*`. A wildcard component counts as omitted, so `>=1.x` means `>=1` and `~1.2.x` means `~1.2`.
-- A hyphen range `A - B` matches from `A` through `B` and forms a whole `||` branch. Its ends take no operator and may be complete, partial, or wildcard versions. The hyphen needs whitespace on both sides, because `1.2.3-2` is a prerelease.
+- A hyphen range `A - B` matches from `A` through `B` and forms a whole `||` branch. Its ends take no operator other than an optional `=` and may be complete, partial, or wildcard versions. The hyphen needs whitespace on both sides, because `1.2.3-2` is a prerelease.
 - Prerelease tags require a complete version. Build metadata is accepted only after a complete version and is ignored, as in precedence: `1.2.3+build` means `1.2.3`.
 - A version may start with one lowercase `v`, as in `v1.2.3` or `>=v1.2`. Version parsing does not accept it.
 
@@ -386,9 +415,9 @@ For example, `>=1.2.3-alpha <2` can match `1.2.3-beta`, but not `1.3.0-beta`.
 
 - Partial ranges and partial `>=`, `>`, and `=` constraints start at `-0`. For example, `>=1.2` starts at `1.2.0-0` and `>1.2` starts at `1.3.0-0`.
 - Partial `<` and `<=` constraints end at `-0`, so `<2` means `<2.0.0-0` and `<=1.2` means `<1.3.0-0`.
-- Caret ranges start at `-0` when components are omitted or the major version is zero.
+- Partial caret and tilde ranges start at `-0`, so `^1.2` and `~1.2` match `1.2.0-alpha`.
 - Hyphen ranges start at `-0` unless the lower end has a prerelease tag, so `1.2.3 - 2.3.4` matches `1.2.3-alpha`. A partial upper end ends at `-0`, as with `<=`.
-- Tilde ranges, complete comparators, and complete caret ranges with a nonzero major keep their release lower bound.
+- Complete comparators and complete caret and tilde ranges keep their release lower bound, so `^0.2.3` and `~1.2.3` do not match `0.2.3-alpha` or `1.2.3-alpha`.
 
 An explicit prerelease tag always remains the exact bound.
 
@@ -404,17 +433,17 @@ to_chars_result to_chars(char* first, char* last, const range_set<...>& range) n
 std::basic_ostream<char, Traits>& operator<<(std::basic_ostream<char, Traits>& os, const range_set<...>& range);
 ```
 
-`to_string`, `to_chars`, `operator<<`, and `std::formatter` write the expanded comparators, not the original text. Comparators are separated by one space and branches by ` || `. Parsing the text into the same component types gives the same comparators, so matching, `min_version`, and `intersects` give the same answers under both policies. The exception is a default-constructed `range_set`, which has no branches and writes `<0.0.0-0`, a range that also matches nothing. The text can be several times longer than the input, up to about 7 times for a chain of partial versions such as `1 1 1`, and when it exceeds `SEMVER_MAX_INPUT_LENGTH` it does not parse.
+`to_string`, `to_chars`, `operator<<`, and `std::formatter` write the expanded comparators, not the original text. Comparators are separated by one space and branches by ` || `. Parsing the text into the same component types gives the same comparators, so matching, `min_version`, and `intersects` give the same answers under both policies. The exception is a default-constructed `range_set`, which has no branches and writes `<0.0.0-0`, a range that also matches nothing. The text can be several times longer than the input, and when it exceeds `SEMVER_MAX_INPUT_LENGTH` it does not parse. A chain of single-digit partial versions grows the most: `9` becomes `>=9 <10.0.0-0` (13 bytes), and `9 9 9` (5 bytes) becomes 41 bytes, so `n` bytes of such input give `7 * n + 6` bytes of text. Size a `to_chars` buffer from `to_string().size()`, or retry with a larger buffer on `value_too_large`.
 
-A lower bound that starts at `-0` under `prerelease_policy::include` is written as the shorthand that produces it: `>=1.2` rather than `>=1.2.0`, `^0.2.3`, or a hyphen range. Build metadata of bounds is not kept. `to_chars` writes nothing and returns `std::errc::value_too_large` with `ptr == last` when the buffer is too small.
+A lower bound that starts at `-0` under `prerelease_policy::include` is written as the shorthand that produces it: `>=1.2` rather than `>=1.2.0`, or a hyphen range when the lower end has a nonzero patch. Build metadata of bounds is not kept. `to_chars` writes nothing and returns `std::errc::value_too_large` with `ptr == last` when the buffer is too small.
 
 | Range | Text |
 | --- | --- |
 | `^1.2.3` | `>=1.2.3 <2.0.0-0` |
-| `~1.2` | `>=1.2.0 <1.3.0-0` |
+| `~1.2` | `>=1.2 <1.3.0-0` |
 | `1.2` | `>=1.2 <1.3.0-0` |
 | `>1.2` | `>=1.3` |
-| `^0.2.3` | `^0.2.3` |
+| `^0.2.3` | `>=0.2.3 <0.3.0-0` |
 | `1.2.3 - 2` | `1.2.3 - 2` |
 | `v1.2.3+build \|\| *` | `1.2.3 \|\| *` |
 
@@ -443,20 +472,31 @@ bool intersects(const range_set<...>& lhs, const range_set<...>& rhs, prerelease
 The range syntax resembles [node-semver](https://github.com/npm/node-semver), but it is a separate, smaller language. `prerelease_policy::include` corresponds to its `includePrerelease` option. Compared with node-semver 7.8.5:
 
 - This library supports a [smaller range grammar](limitations.md#range-grammar) and adds `!=`. All bounds, including shorthand expansions, must fit the chosen component types.
-- With `prerelease_policy::include`, `^0.2.3` matches `0.2.3-alpha` and `~1.2` does not match `1.2.0-alpha`. node-semver 7.8.5 reverses both cases.
+- With `std::uint64_t` components, bounds above `2^53 - 1` are accepted: `>=9007199254740992` parses into `range_set<std::uint64_t>`. node-semver rejects components above `Number.MAX_SAFE_INTEGER`.
+- Numeric prerelease identifiers compare exactly at any length: `1.2.3-9007199254740993` satisfies `>1.2.3-9007199254740992`. node-semver converts them to JavaScript numbers, which compare equal there, so it does not match.
+- `^=1.2.3` is invalid here. node-semver reads it as `^1.2.3`.
+- A hyphen range accepts `=` before either complete end, as in `=1.2.3 - 2` and `1.2.3 - =2.3.4`. node-semver rejects `=` before a complete lower end. Under the default policy it also rejects `=` before a complete upper end without a prerelease tag.
 - OR branches keep their own prerelease rules: `~1.2.3-alpha || *` matches `1.2.3-alpha` by default. node-semver lets `*` absorb the other branches.
 - Release lower bounds are retained: `0 >=0.0.0-alpha` does not match `0.0.0-beta` by default. node-semver drops the `0.0.0` lower bound.
 - `min_version` and `intersects` can differ from node-semver's corresponding queries. See the [comparison tool](../tools/npm-check/README.md#query-differences) for examples.
 
 Version functions with npm counterparts also differ:
 
-- `inc` with a tag uses the tag as given, without appending `.0`: `inc(1.2.3, prepatch, "rc")` gives `1.2.4-rc`, while node-semver gives `1.2.4-rc.0`. It never returns a version that is not greater than its input (see [Incrementing](#incrementing)).
-- `inc` with `prerelease` and no tag increments only a numeric last identifier and otherwise appends `.0`: `1.2.3-alpha.1.beta` gives `1.2.3-alpha.1.beta.0`. node-semver increments the last numeric identifier anywhere in the tag and gives `1.2.3-alpha.2.beta`.
+- `parse`, `valid`, `try_parse`, and `from_string` accept no prefix and no outer whitespace: `valid("v1.2.3")` and `valid(" 1.2.3 ")` are `false`. node-semver `valid` accepts both and returns `1.2.3`. Use `clean` for such input.
+- Versions and ranges may be up to `max_input_length` bytes long (512 by default). node-semver limits a version to 256 characters and does not limit a range.
+- With `std::uint64_t` components, a version may have components above `2^53 - 1`. node-semver rejects such a version.
+- Comparison and `diff` compare numeric prerelease identifiers of any length exactly. node-semver converts them to a JavaScript number, so `1.2.3-9007199254740993` and `1.2.3-9007199254740992` compare equal there.
+- `inc` never returns a version that is not greater than its input: `inc(1.2.3-beta, prerelease, "alpha")` is `std::nullopt`, while node-semver gives `1.2.3-alpha.0` (see [Incrementing](#incrementing)). A tag with `major`, `minor`, or `patch` also gives `std::nullopt`, while node-semver ignores it. node-semver's `identifierBase` argument and `release` increment have no counterpart.
+- `inc` increments numeric prerelease identifiers of any length exactly: `1.0.0-9007199254740991` gives `1.0.0-9007199254740992`. node-semver treats identifiers from `2^53 - 1` up as text, so it increments an earlier numeric identifier or appends `.0`.
+- `inc` with a tag keeps the incremented prerelease only when the identifier after the tag is numeric. node-semver also keeps it for identifiers that JavaScript reads as a number, such as `1e5` or `0x1`: `inc(1.2.3-alpha.0x1.3, prerelease, "alpha")` gives `1.2.3-alpha.0x1.4` there and `std::nullopt` here.
 - `compare_with_build` compares numeric build identifiers exactly and orders metadata that is equal by value as text. node-semver converts them to a JavaScript number and stops at the first pair equal by value, so `1.2.3+99999999999999999999` and `1.2.3+100000000000000000000` compare equal there, and so do `+007.b` and `+7.a`.
 - `clean` removes one optional `=` followed by one optional `v` or `V`, with whitespace allowed around each. node-semver removes any run of `=` and lowercase `v`, so it accepts `v=1.2.3` and `vv1.2.3` and rejects `V1.2.3` and `= v 1.2.3`.
-- `clean` and `coerce` skip only ASCII whitespace. node-semver also skips Unicode spaces such as a no-break space.
-- `coerce` reads from the start of the text and does not search for a version inside it: `coerce("version 1.2")` is `std::nullopt`, while node-semver finds `1.2.0`.
-- `coerce` keeps a valid prerelease and build metadata: `coerce("1.2.3-rc.1")` gives `1.2.3-rc.1`. node-semver keeps them only with `includePrerelease` and otherwise gives `1.2.3`.
+- `clean` keeps build metadata: `clean("v1.2.3+ci")` gives `1.2.3+ci`. node-semver gives `1.2.3`.
+- `clean`, `coerce`, and ranges accept only ASCII whitespace. node-semver also accepts Unicode spaces such as a no-break space. `coerce_mode::search` skips them like any other text before a number.
+- `coerce` reads from the start of the text and does not search for a version inside it: `coerce("version 1.2")` is `std::nullopt`, while node-semver finds `1.2.0`. `coerce_mode::search` finds it. node-semver's `rtl` option has no counterpart.
+- `coerce_mode::search` skips a major that does not fit the component type and ends the version before a minor or patch that does not fit, as node-semver does with a number longer than 16 digits. node-semver accepts a component of up to 16 digits and returns `null` when it exceeds `Number.MAX_SAFE_INTEGER`.
+- `coerce` accepts leading zeros in the components: `coerce("01.07.02")` gives `1.7.2`. node-semver returns `null` when the first match has a leading zero and does not try later numbers, so `"tag v01.2 then 1.2.3"` gives `null` there and `1.2.0` here with `coerce_mode::search`.
+- `coerce` keeps a valid prerelease and build metadata: `coerce("1.2.3-rc.1")` gives `1.2.3-rc.1`. node-semver keeps them only with `includePrerelease` and otherwise gives `1.2.3`. This library keeps the suffix only when the whole rest of the text is a valid suffix. With `includePrerelease`, node-semver keeps the valid start of the suffix: `"pkg@1.2.3-rc.1 released"` gives `1.2.3-rc.1` there and `1.2.3` here.
 
 ## Incrementing
 
@@ -470,13 +510,17 @@ const semver::version<> current{1, 2, 3};
 const auto next = semver::inc(current, semver::version_change::patch);
 ```
 
-For `major`, `minor`, and `patch`, the prerelease argument must be empty, and a non-empty one returns `std::nullopt`. Other changes accept a complete prerelease tag without adding a `.0` suffix. Invalid tags, unsupported changes (including `none`), and component overflow return `std::nullopt`.
+For `major`, `minor`, and `patch`, the prerelease argument must be empty, and a non-empty one returns `std::nullopt`. Other changes accept a complete prerelease tag. Invalid tags, unsupported changes (including `none`), and component overflow return `std::nullopt`.
 
-`major`, `minor`, and `patch` clear both qualifiers. For a release they work like the corresponding `bump_*` member. A prerelease whose components below the requested one are already zero is released instead, as in node-semver: `1.2.3-rc.1` gives `1.2.3` for `patch`, `1.2.0-rc.1` gives `1.2.0` for `minor`, and `1.0.0-rc.1` gives `1.0.0` for `major`. Otherwise the component is bumped: `1.2.3-rc.1` gives `1.3.0` for `minor`.
+`major`, `minor`, and `patch` clear both qualifiers. For a release they work like the corresponding `bump_*` member. A prerelease whose components below the requested one are already zero is released instead, as in node-semver: `1.2.3-rc.1` gives `1.2.3` for `patch`, `1.2.0-rc.1` gives `1.2.0` for `minor`, and `1.0.0-rc.1` gives `1.0.0` for `major`. Otherwise the component is bumped: `1.2.3-rc.1` gives `1.3.0` for `minor`. The `bump_*` members always bump, so `bump_patch()` of `1.2.3-rc.1` gives `1.2.4`.
 
-Without an explicit tag, `premajor`, `preminor`, and `prepatch` use `0`. `prerelease` increments the last identifier if it is numeric (`alpha.9` becomes `alpha.10`), or appends `.0` otherwise. For a release, it bumps patch and adds `-0`.
+Every change drops build metadata: `inc(1.2.3-rc.1+ci.7, patch)` gives `1.2.3` and `inc(1.2.3-rc.1+ci.7, prerelease)` gives `1.2.3-rc.2`. To keep the metadata of a release, use `without_prerelease()`, which gives `1.2.3+ci.7`.
 
-The result is always greater than the input, or `std::nullopt`. This matters only for `prerelease` with an explicit tag on a prerelease version. If the current prerelease begins with the identifiers of the tag, it is incremented as above: `1.2.3-alpha.1` with `alpha` becomes `1.2.3-alpha.2`, and `1.2.3-alpha` with `alpha` becomes `1.2.3-alpha.0`. Otherwise the tag replaces the prerelease (`1.2.3-alpha` with `beta` becomes `1.2.3-beta`), and a tag that would not increase the version returns `std::nullopt` (`1.2.3-beta` with `alpha`).
+Prerelease changes follow node-semver. Without a tag, `premajor`, `preminor`, and `prepatch` start the prerelease at `0`. `prerelease` increments the last numeric identifier of the prerelease (`alpha.9` becomes `alpha.10` and `alpha.1.beta` becomes `alpha.2.beta`), or appends `.0` when there is none. Numeric identifiers of any length are incremented exactly. For a release, `prerelease` bumps patch and adds `-0`.
+
+With a tag, `premajor`, `preminor`, and `prepatch` give the tag followed by `.0`: `inc(1.2.3, prepatch, "rc")` gives `1.2.4-rc.0`. `prerelease` first increments as above and keeps the result when it continues the tag with a numeric identifier: `1.2.3-alpha.1` with `alpha` becomes `1.2.3-alpha.2`. Otherwise the result is the tag followed by `.0`: `1.2.3` with `alpha` becomes `1.2.4-alpha.0`, and `1.2.3-alpha` with `beta` becomes `1.2.3-beta.0`.
+
+The result is always greater than the input, or `std::nullopt`. A tag that would not increase the version returns `std::nullopt`, as for `1.2.3-beta` with `alpha` and `1.2.3-alpha.beta` with `alpha`.
 
 ## Literals
 

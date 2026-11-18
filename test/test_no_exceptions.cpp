@@ -15,12 +15,13 @@
 volatile std::sig_atomic_t semver_test_expect_error = 0;
 
 #if defined(SEMVER_TEST_THROW_HOOK)
+int semver_test_errors = 0;
 [[noreturn]] void semver_test_on_error(const char* msg) {
   std::puts(msg);
   std::fflush(stdout);
-  std::_Exit(semver_test_expect_error && std::strcmp(msg, "semver: invalid version") == 0 ? 0 : 3);
+  // The first statement of the handler must have run exactly once, for this error only.
+  std::_Exit(semver_test_expect_error && semver_test_errors == 1 && std::strcmp(msg, "semver: invalid version") == 0 ? 0 : 3);
 }
-int semver_test_errors = 0;
 // Two statements, as a handler from 0.3.1 may be: every library call site must expand it as one statement.
 #  define SEMVER_THROW(msg) ++semver_test_errors; semver_test_on_error(msg)
 #elif defined(SEMVER_TEST_THROWING_HOOK)

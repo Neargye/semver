@@ -26,7 +26,8 @@ int main() {
   const auto version_result = semver::parse(invalid_version, version);
   if (version_result)
     return 1;
-  print_error(invalid_version, version_result); // invalid_argument, byte 4
+  // std::errc::invalid_argument at byte 4. The message text depends on the standard library.
+  print_error(invalid_version, version_result);
 
   semver::range_set<> range;
   constexpr std::string_view invalid_range = ">=1.0.0 ||";

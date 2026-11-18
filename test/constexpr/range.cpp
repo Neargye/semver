@@ -25,6 +25,7 @@ static_assert(intersects(*try_parse_range("^1"), *try_parse_range(">=1.5.0-rc.1 
 static_assert(satisfies(version<>{1, 9, 0}, "^1.x.x >=1.x <2.* ~*") && !satisfies(version<>{0, 0, 0}, ">*"));
 static_assert(satisfies(version<>{1, 3, 0}, ">1.2 <=1.x =1") && !satisfies(version<>{1, 2, 9}, ">1.2"));
 static_assert(satisfies(version<>{2, 3, 9}, "1.2.3 - 2.3 || 5 - 6") && !satisfies(version<>{2, 4, 0}, "1.2.3 - 2.3"));
+static_assert(satisfies(version<>{1, 2, 9}, "~>1.2 || =3 - =4") && !satisfies(version<>{1, 3, 0}, "~=1.2 || =3 - =4"));
 static_assert(satisfies(version<>{1, 2, 3}, ">=v1.2.3+build <v2") && !satisfies(version<>{1, 2, 3}, "1.2+build"));
 static_assert(satisfies(version<>{1, 2, 3, "b"}, "<2 >=1.2.3-a") && !satisfies(version<>{1, 2, 3}, "1.2.3 || x.y"));
 static_assert(satisfies(version<std::uint8_t>{1, 2, 3}, "1.2.3 || 255.255.255") && !satisfies(version<std::uint8_t>{1, 2, 3}, "1.2.3 || 256"));

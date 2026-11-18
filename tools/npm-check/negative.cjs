@@ -22,6 +22,8 @@ const controls = [
     found: (u) => u.range === '~1.2' && u.include && u.witness !== null },
   { name: 'tilde include, wrong upper bound', area: 'matching', rows: { 'M\t~1.2\t2.0.0': '0\t1' },
     found: (u) => u.range === '~1.2' && u.version === '2.0.0' && u.include },
+  { name: 'caret include, prerelease below a complete lower bound', area: 'matching', rows: { 'M	^0.2.3	0.2.3-alpha': '0	1' },
+    found: (u) => u.range === '^0.2.3' && u.version === '0.2.3-alpha' && u.include },
   { name: 'caret include, release rejected', area: 'matching', rows: { 'M\t^0.2.3\t0.2.4': '1\t0' },
     found: (u) => u.range === '^0.2.3' && u.version === '0.2.4' && u.include },
   { name: 'zero bound, wrong direction', area: 'matching', rows: { 'M\t>=0.0.0\t0.0.0-alpha': '1\t0' },

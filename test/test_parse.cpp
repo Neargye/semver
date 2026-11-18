@@ -771,6 +771,24 @@ TEST_CASE("from_chars partial parse semantics") {
     REQUIRE(r.ptr == input.data());
     REQUIRE(v.to_string() == "2.3.4");
   }
+
+  SUBCASE("the length limit applies to the whole buffer, not to the prefix") {
+    std::string input = "1.2.3 ";
+    input.resize(SEMVER_MAX_INPUT_LENGTH + 1, 'x');
+
+    version<> v;
+    REQUIRE(semver::parse("2.3.4", v));
+    const auto r = semver::from_chars(input.data(), input.data() + input.size(), v);
+    REQUIRE_FALSE(r);
+    REQUIRE(r.ec == std::errc::value_too_large);
+    REQUIRE(r.ptr == input.data());
+    REQUIRE(v.to_string() == "2.3.4");
+
+    const auto limited = semver::from_chars(input.data(), input.data() + semver::max_input_length, v);
+    REQUIRE(limited);
+    REQUIRE(limited.ptr == input.data() + 5);
+    REQUIRE(v.to_string() == "1.2.3");
+  }
 }
 
 TEST_CASE("from_chars agrees with strict parsing of the longest prefix") {
@@ -959,6 +977,66 @@ TEST_CASE("coerce limits the raw input before normalization") {
     const auto build_version = coerce(build);
     REQUIRE(build_version.has_value());
     REQUIRE(build_version->build_metadata().size() == max_input_length - 2);
+  }
+}
+
+TEST_CASE("coerce search finds the first version that fits") {
+  struct row { std::string_view input, expected; };
+  constexpr row cases[] = {
+    {"version 1.2", "1.2.0"}, {"refs/tags/v1.2.3", "1.2.3"}, {"pkg@1.2.3-rc.1", "1.2.3-rc.1"},
+    {"abc1.2.3def", "1.2.3"}, {"release-2", "2.0.0"}, {"1.2.3", "1.2.3"}, {"  =v1.2", "1.2.0"},
+    {"v1.2.3-rc.1 released", "1.2.3"}, {"x 01.02.03-alpha+b", "1.2.3-alpha+b"},
+    {"18446744073709551616 then 4.5", "4.5.0"}, {"4294967296.1 or 3", "1.0.0"}, {"1.4294967296.0 7.8", "1.0.0"},
+    {"1.2.18446744073709551616-rc", "1.2.0"},
+  };
+  for (const auto& c : cases) {
+    CAPTURE(c.input);
+    const auto v = coerce(c.input, coerce_mode::search);
+    REQUIRE(v);
+    CHECK(v->to_string() == c.expected);
+  }
+
+  SUBCASE("a major that does not fit is skipped, a minor or patch ends the version") {
+    for (const auto& c : {row{"v256 and 9.9.9", "9.9.9"}, row{"256.1.1", "1.1.0"}, row{"1.300.2", "1.0.0"}, row{"1.2.300-rc", "1.2.0"}}) {
+      CAPTURE(c.input);
+      const auto v = coerce<std::uint8_t>(c.input, coerce_mode::search);
+      REQUIRE(v);
+      CHECK(v->to_string() == c.expected);
+    }
+    CHECK_FALSE(coerce<std::uint8_t>("1.300.2"));
+    CHECK(coerce<std::uint8_t, std::uint64_t>("1.300.2", coerce_mode::search) == version<std::uint8_t, std::uint64_t>{1, 300, 2});
+    CHECK(coerce<std::uint64_t, std::uint8_t>("1.300.2", coerce_mode::search) == version<std::uint64_t, std::uint8_t>{1, 0, 0});
+    CHECK_FALSE(coerce<std::uint8_t>("000000000000000000000000256", coerce_mode::search));
+    CHECK(coerce("000000000000000000000000256", coerce_mode::search) == version<>{256, 0, 0});
+  }
+
+  SUBCASE("search gives the start result whenever start succeeds") {
+    for (const auto text : {"1.2.3", " v1.2", "=01.02.03-alpha+b", "1.2.3-rc.1 x", "1.2.3.4", "1.", "\r\n1.2.3\r\n"}) {
+      CAPTURE(text);
+      const auto start = coerce(text);
+      REQUIRE(start);
+      CHECK(coerce(text, coerce_mode::search) == start);
+    }
+    using namespace std::string_view_literals;
+    CHECK(coerce("\0" "1.2"sv, coerce_mode::search) == version<>{1, 2, 0});
+    CHECK_FALSE(coerce("\0" "1.2"sv));
+    CHECK_FALSE(coerce("v1.2 then", static_cast<coerce_mode>(7)) != coerce("v1.2 then"));
+    CHECK_FALSE(coerce("version 1.2", static_cast<coerce_mode>(7)));
+  }
+
+  SUBCASE("start mode and invalid input") {
+    CHECK_FALSE(coerce("version 1.2", coerce_mode::start));
+    CHECK(coerce("v1.2", coerce_mode::start) == coerce("v1.2"));
+    for (const auto text : {"", "abc", "v.x", "18446744073709551616"}) {
+      CAPTURE(text);
+      CHECK_FALSE(coerce(text, coerce_mode::search));
+    }
+    CHECK_FALSE(coerce<std::uint8_t>("256 300", coerce_mode::search));
+    std::string long_text(SEMVER_MAX_INPUT_LENGTH, 'a');
+    long_text.back() = '1';
+    CHECK(coerce(long_text, coerce_mode::search) == version<>{1, 0, 0});
+    long_text += '2';
+    CHECK_FALSE(coerce(long_text, coerce_mode::search));
   }
 }
 

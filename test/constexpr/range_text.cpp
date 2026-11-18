@@ -15,9 +15,9 @@ using namespace semver;
 #if SEMVER_HAS_CONSTEXPR_RANGES
 static_assert([] {
   char buf[40] = {};
-  const auto range = try_parse_range<std::uint8_t, std::uint16_t, std::uint64_t>("^0.2.3 || 1.2 - 2");
+  const auto range = try_parse_range<std::uint8_t, std::uint16_t, std::uint64_t>("0.2.3 - 0.2 || 1.2 - 2");
   const auto result = to_chars(buf, buf + sizeof(buf), *range);
-  return std::string_view{buf, static_cast<std::size_t>(result.ptr - buf)} == "^0.2.3 || >=1.2 <3.0.0-0";
+  return std::string_view{buf, static_cast<std::size_t>(result.ptr - buf)} == "0.2.3 - 0.2 || >=1.2 <3.0.0-0";
 }());
 static_assert([] {
   const auto range = try_parse_range("1.2.3 - 2 || >*");
@@ -34,11 +34,11 @@ static_assert([] {
 
 TEST_CASE("constexpr first use: range text") {
   char buf[40] = {};
-  const auto range = try_parse_range<std::uint8_t, std::uint16_t, std::uint64_t>("^0.2.3 || 1.2 - 2");
+  const auto range = try_parse_range<std::uint8_t, std::uint16_t, std::uint64_t>("0.2.3 - 0.2 || 1.2 - 2");
   REQUIRE(range);
   const auto result = to_chars(buf, buf + sizeof(buf), *range);
   REQUIRE(result.ec == std::errc{});
-  CHECK(std::string_view{buf, static_cast<std::size_t>(result.ptr - buf)} == "^0.2.3 || >=1.2 <3.0.0-0");
+  CHECK(std::string_view{buf, static_cast<std::size_t>(result.ptr - buf)} == "0.2.3 - 0.2 || >=1.2 <3.0.0-0");
   CHECK(try_parse_range("1.2.3 - 2 || >*")->to_string() == "1.2.3 - 2 || <0.0.0-0");
   CHECK(range_set<>{}.to_string() == "<0.0.0-0");
 }

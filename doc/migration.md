@@ -10,7 +10,9 @@ Minimum versions: C++17, GCC 9, Clang 9, Visual Studio 2019, Xcode 16, CMake 3.1
 
 ### Behavior changes
 
-- **`inc` with a prerelease tag** no longer returns a version that is not greater than its input. A prerelease that already begins with the identifiers of the tag is incremented: `inc(1.2.3-alpha.1, prerelease, "alpha")` gives `1.2.3-alpha.2` instead of `1.2.3-alpha`. A tag that would lower the version returns `std::nullopt`: `1.2.3-beta` with `alpha` used to give `1.2.3-alpha`. Check callers that pass a tag and expect a value.
+- **`inc` with a prerelease tag** no longer returns a version that is not greater than its input. Otherwise it follows node-semver. A new prerelease with a tag ends with `.0`: `inc(1.2.3, prepatch, "rc")` gives `1.2.4-rc.0` instead of `1.2.4-rc`, and `1.2.3-alpha.1` with `prerelease` and `beta` gives `1.2.3-beta.0` instead of `1.2.3-beta`. A prerelease that continues the tag with a number is incremented: `inc(1.2.3-alpha.1, prerelease, "alpha")` gives `1.2.3-alpha.2` instead of `1.2.3-alpha`. A tag that would lower the version returns `std::nullopt`: `1.2.3-beta` with `alpha` used to give `1.2.3-alpha`. Check callers that pass a tag and expect a value or an exact string.
+
+- **`inc` with `prerelease` and no tag** increments the last numeric identifier, as node-semver does: `1.2.3-alpha.1.beta` gives `1.2.3-alpha.2.beta` instead of `1.2.3-alpha.1.beta.0`.
 
 - **`inc` with `major`, `minor`, or `patch` releases a prerelease** whose components below the requested one are zero, as node-semver does: `inc(1.2.3-rc.1, patch)` gives `1.2.3` instead of `1.2.4`, and `inc(1.0.0-rc.1, major)` gives `1.0.0` instead of `2.0.0`. Releases and other prereleases are bumped as before. To always bump, call `bump_major`, `bump_minor`, or `bump_patch`, which throw `std::overflow_error` where `inc` returns `std::nullopt`.
 
@@ -18,7 +20,9 @@ Minimum versions: C++17, GCC 9, Clang 9, Visual Studio 2019, Xcode 16, CMake 3.1
 
 - **`compare_with_build` orders build metadata like node-semver `compareBuild`** instead of as plain text: numeric identifiers compare by value and sort before alphanumeric ones, so `1.2.3+10` now sorts after `1.2.3+9` and `1.2.3+-1` after `1.2.3+1`. Precedence and the result for identical metadata are unchanged. Re-sort stored lists that rely on the old order.
 
-- **Ranges accept more text.** Ranges that were rejected now parse: hyphen ranges (`1.2.3 - 2.3.4`), partial operands of `>`, `<=`, and `=` (`>1.2`), wildcard operands (`^1.x`, `>=*`, `1.x.x`), a `v` before the version (`v1.2.3`), and build metadata after a complete version (`>=1.2.3+build`). If you rejected such input by checking for a parse error, or relied on `satisfies` returning `false` for it, check the new [grammar](reference.md#ranges). Ranges that were valid in 1.0.x keep their `satisfies`, `contains`, `min_satisfying`, `max_satisfying`, and `min_version` results.
+- **Ranges accept more text.** Ranges that were rejected now parse: hyphen ranges (`1.2.3 - 2.3.4`, also with `=` on an end), `~>` and `~=` as spellings of `~`, partial operands of `>`, `<=`, and `=` (`>1.2`), wildcard operands (`^1.x`, `>=*`, `1.x.x`), a `v` before the version (`v1.2.3`), and build metadata after a complete version (`>=1.2.3+build`). If you rejected such input by checking for a parse error, or relied on `satisfies` returning `false` for it, check the new [grammar](reference.md#ranges). Ranges that were valid in 1.0.x keep their `satisfies`, `contains`, `min_satisfying`, `max_satisfying`, and `min_version` results, except for the lower bounds below.
+
+- **Caret and tilde lower bounds with `prerelease_policy::include`** follow node-semver 7.8.5: only a range with omitted components starts at `-0`. `^0.2.3` and `^0.0.3` no longer match `0.2.3-alpha` and `0.0.3-alpha`, and `min_version` of `^0.2.3` is `0.2.3` instead of `0.2.3-0`. `~1.2` and `~1` now match `1.2.0-alpha` and `1.0.0-alpha`. `intersects`, `min_satisfying`, and `max_satisfying` with `include` follow the same bounds. The default policy is unchanged. To keep the old meaning under both policies, write `^0.2.3` as the hyphen range `0.2.3 - 0.2` (a whole `||` branch) and `~1.2` as `>=1.2.0 <1.3.0-0`.
 
 - **`intersects` finds more overlaps.** It now also reports an overlap above the maximum value of the stored patch type, which 1.0.x missed. For `range_set<std::uint8_t>`, `>2.2.255` and `~2.2.0` share `2.2.256` and now intersect.
 
@@ -89,7 +93,7 @@ These compile but can change results. Review stored versions, range strings from
 
 - **Prerelease tags.** 0.3.x accepted only `alpha`, `beta`, and `rc` with an optional number, in any letter case. Now any SemVer identifiers are accepted and compared as SemVer requires: case-sensitive ASCII order, so `1.0.0-Beta` is less than `1.0.0-alpha`. In 0.3.0 `1.0.0-rc` was equal to `1.0.0-rc.0`, now it is less.
 
-- **Leading zeros** such as `01.2.3` or `1.0.0-rc.01` are invalid. Use [`coerce`](reference.md#cleaning-and-coercion) for versions like `01.07.02`.
+- **Leading zeros** such as `01.2.3` or `1.0.0-rc.01` are invalid. Use [`coerce`](reference.md#cleaning-and-coercion) for versions like `01.07.02`. `coerce` drops a prerelease that has a leading zero: `coerce("1.0.0-rc.01")` gives `1.0.0`.
 
 - **`from_chars` reads the longest valid prefix.** `"1.2.3abc"` succeeds and `ptr` points to `a`. Use `parse` to require the whole string, or check `ptr == last`.
 
@@ -115,7 +119,7 @@ These compile but can change results. Review stored versions, range strings from
 | `range::satisfies(v, r, satisfies_option::include_prerelease)` | `satisfies(v, r, prerelease_policy::include)` |
 | `max_version_string_length` | no fixed maximum. Use `v.to_string()`, or retry `to_chars` with a larger buffer on `value_too_large` |
 | `semver_version` (`semver_verion` in 0.3.0) | `library_version` |
-| `SEMVER_THROW(msg)` (0.3.1), `SEMVER_NOEXCEPTION` (0.3.0) | the same macros from 1.1.0. `SEMVER_THROW` must not return |
+| `SEMVER_THROW(msg)` (0.3.1), `SEMVER_NOEXCEPTION` (0.3.0) | the same macros from 1.1.0. `SEMVER_THROW` must not return (see [Exceptions](limitations.md#exceptions)) |
 | implicit `operator bool` of `from_chars_result` and `to_chars_result` | explicit. Use `if (result)` or `static_cast<bool>(result)` |
 | `operator<=>` returns `std::strong_ordering` | `std::weak_ordering`, because build metadata is ignored |
 | `std::wostream << v` | narrow streams only. Convert `v.to_string()` |
@@ -130,6 +134,9 @@ Strict parsing rejects many strings that appear in practice. Use the helper that
 
 | Input | Use |
 | --- | --- |
-| `v1.2.3`, `=1.2.3`, ` 1.2.3 ` (Git tags, user input) | `semver::clean(s)` |
+| `v1.2.3`, `=1.2.3`, `1.2.3` with outer whitespace (Git tags, user input) | `semver::clean(s)` |
 | `1.2`, `v1.2`, `01.07.02`, `1.2.3.4` (drops `.4`) | `semver::coerce(s)` |
+| `refs/tags/v1.2.3`, `pkg@1.2.3`, `version 1.2` | `semver::coerce(s, semver::coerce_mode::search)` |
 | range text from configuration or plugins | `semver::try_parse_range(s)`, and `semver::diagnose_range(s)` for the error position |
+
+See [Cleaning and coercion](reference.md#cleaning-and-coercion) for the prefixes each function accepts.

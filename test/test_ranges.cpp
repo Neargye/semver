@@ -520,11 +520,24 @@ TEST_CASE("range parse failures") {
       REQUIRE_FALSE(semver::parse(range, rs));
   }
 
-  SUBCASE("legacy range aliases and other prefixes are rejected") {
-    constexpr std::array<std::string_view, 9> invalid = {{"~>1.2.3", "~=1.2.3", "V1.2.3", "vv1.2.3", "v 1.2.3", "vx", "v*", "v1.v2", "v"}};
+  SUBCASE("other prefixes are rejected") {
+    constexpr std::array<std::string_view, 11> invalid = {{"~>=1.2.3", "~=>1.2.3", "~ >1.2.3", "~~1.2.3", "V1.2.3", "vv1.2.3", "v 1.2.3", "vx", "v*", "v1.v2", "v"}};
     for (const auto range : invalid) {
       CAPTURE(range);
       REQUIRE_FALSE(semver::parse(range, rs));
+    }
+  }
+
+  SUBCASE("~> and ~= are spellings of ~, and hyphen ends accept =") {
+    for (const auto& item : {std::pair<std::string_view, std::string_view>{"~>1.2", "~1.2"}, {"~=1.2.3-beta", "~1.2.3-beta"}, {"~> v1.2.x", "~1.2"},
+                             {"~=*", "*"}, {"=1.2.3 - =2", "1.2.3 - 2"}, {"= 1.2 - = 2.x", "1.2 - 2"}, {"1.2.3 - =v2", "1.2.3 - 2"},
+                             {"=1 - 2 || ~>3", "1 - 2 || ~3"}}) {
+      CAPTURE(item.first);
+      const auto lhs = semver::try_parse_range(item.first);
+      const auto rhs = semver::try_parse_range(item.second);
+      REQUIRE(lhs);
+      REQUIRE(rhs);
+      CHECK(lhs->to_string() == rhs->to_string());
     }
   }
 
@@ -567,7 +580,7 @@ TEST_CASE("range parse failures") {
   SUBCASE("a hyphen range needs spaces around the hyphen and a whole branch of two bare ends") {
     constexpr std::array<std::string_view, 19> invalid = {{
       "1.2- 2.0.0", "1.2 -2.0.0", "1.2-2.0.0", "1 -- 2", "1 - - 2", "1 - 2 - 3", "- 2", "1 -", "1 - ",
-      ">=1 2 - 3", "1 - 2 <3", "1 - 2 3", "~1 - 2", "=1 - 2", "^1 - 2", "1 - ~2", "1 - >=2", "1 - 2 ||", "1 - 2 - "
+      ">=1 2 - 3", "1 - 2 <3", "1 - 2 3", "~1 - 2", "!=1.2.3 - 2", "^1 - 2", "1 - ~2", "1 - >=2", "1 - 2 ||", "1 - 2 - "
     }};
     for (const auto range : invalid) {
       CAPTURE(range);
@@ -735,7 +748,7 @@ TEST_CASE("range from_chars_result contract") {
     semver::range_set rs;
     REQUIRE(semver::parse("1 - 2", rs));
     for (const auto& item : {std::pair<std::string_view, std::size_t>{"1 - 2 <3", 6}, {"1 - ~2", 4}, {">=1 2 - 3", 6},
-                                        {"1 - 2 - 3", 6}, {"1 -2", 2}, {"1 - ", 4}, {"=1 - 2", 3}}) {
+                                        {"1 - 2 - 3", 6}, {"1 -2", 2}, {"1 - ", 4}, {">=1 - 2", 4}}) {
       const auto bad = item.first;
       CAPTURE(bad);
       const auto result = semver::parse(bad, rs);
@@ -1191,18 +1204,24 @@ TEST_CASE("the include policy uses generated prerelease boundaries") {
     CHECK_FALSE(in("1.2", "1.3.0-alpha"));
   }
 
-  SUBCASE("tilde lower bounds retain release precedence") {
-    CHECK_FALSE(in("~1.2", "1.2.0-alpha"));
+  SUBCASE("partial tilde ranges use a prerelease floor, complete ones their release") {
+    CHECK(in("~1.2", "1.2.0-alpha"));
+    CHECK(in("~1", "1.0.0-0"));
+    CHECK(in("~1.2.x", "1.2.0-alpha"));
     CHECK_FALSE(in("~1.2.3", "1.2.3-alpha"));
     CHECK(in("~1.2.3", "1.2.4-alpha"));
+    CHECK_FALSE(in("~1.2.3-beta", "1.2.3-alpha"));
   }
 
-  SUBCASE("caret lower bounds use the expected prerelease floor") {
+  SUBCASE("partial caret ranges use a prerelease floor, complete ones their release") {
     CHECK(in("^1.2", "1.2.0-alpha"));
-    CHECK_FALSE(in("^1.2.3", "1.2.3-alpha"));
-    CHECK(in("^0.2.3", "0.2.3-alpha"));
-    CHECK(in("^0.0.3", "0.0.3-alpha"));
     CHECK(in("^0.0", "0.0.0-alpha"));
+    CHECK(in("^0.x", "0.0.0-0"));
+    CHECK_FALSE(in("^1.2.3", "1.2.3-alpha"));
+    CHECK_FALSE(in("^0.2.3", "0.2.3-alpha"));
+    CHECK(in("^0.2.3", "0.2.4-alpha"));
+    CHECK_FALSE(in("^0.0.3", "0.0.3-alpha"));
+    CHECK_FALSE(in("^0.0.0", "0.0.0-alpha"));
   }
 
   SUBCASE("partial comparator bounds use prerelease sentinels") {
@@ -1228,7 +1247,8 @@ TEST_CASE("the include policy uses generated prerelease boundaries") {
 
   SUBCASE("intersections and unions preserve expanded bounds") {
     CHECK(in(">=1.2 <2", "1.2.0-alpha"));
-    CHECK(in("^0.0.3 || 1.2", "0.0.3-alpha"));
+    CHECK_FALSE(in("^0.0.3 || 1.2", "0.0.3-alpha"));
+    CHECK(in("^0.0 || 1.2", "0.0.0-alpha"));
     CHECK(in("^0.0.3 || 1.2", "1.2.0-alpha"));
     CHECK_FALSE(in("^0.0.3 || 1.2", "1.3.0-alpha"));
   }
@@ -1288,13 +1308,28 @@ TEST_CASE("diagnose_range reports the position and reason of parse errors") {
     {"!= 1.x", parse_error::unsupported_term, 3},
     {"1 - >=2", parse_error::invalid_hyphen_range, 4},
     {"1 - 2 3", parse_error::invalid_hyphen_range, 6},
-    {"=1 - 2", parse_error::invalid_hyphen_range, 3},
+    {">=1 - 2", parse_error::invalid_hyphen_range, 4},
     {"~1 - 2", parse_error::invalid_hyphen_range, 3},
     {">=1 2 - 3", parse_error::invalid_hyphen_range, 6},
     {"1 - 2 - 3", parse_error::invalid_hyphen_range, 6},
     {"1 - 2 || ^1 - 3", parse_error::invalid_hyphen_range, 12},
+    {"=1 - 2 3", parse_error::invalid_hyphen_range, 7},
+    {"~>1 - 2", parse_error::invalid_hyphen_range, 4},
+    {"1 - !=2", parse_error::unsupported_term, 6},
+    {"=1 - ", parse_error::unexpected_end, 5},
+    {"1 - =", parse_error::unexpected_end, 5},
+    {"~>=1", parse_error::invalid_character, 2},
+    {"~>", parse_error::unexpected_end, 2},
     {"1 -2", parse_error::invalid_character, 2},
     {"1.2.3 -", parse_error::invalid_character, 6},
+    // After "A - B", a hyphen followed by whitespace is a second hyphen even when attached to B. Other attached
+    // hyphens and a hyphen at the end are invalid characters.
+    {"1 - 2- 3", parse_error::invalid_hyphen_range, 5},
+    {"1 - 2 - ", parse_error::invalid_hyphen_range, 6},
+    {"1 - 2 -", parse_error::invalid_character, 6},
+    {"1 - 2-", parse_error::invalid_character, 5},
+    {"=1- 2", parse_error::invalid_character, 2},
+    {"1 2- 3", parse_error::invalid_character, 3},
     {">=01", parse_error::leading_zero, 3},
     {">=1.2.3-01", parse_error::leading_zero, 8},
     {"1.2.3-a..b", parse_error::empty_identifier, 8},

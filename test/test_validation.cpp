@@ -579,8 +579,10 @@ TEST_CASE("constexpr version constructor") {
 }
 #endif
 
+// The old string ABI (_GLIBCXX_USE_CXX11_ABI=0) has no constexpr std::string, so the flags are 0 there.
 #if defined(__GNUC__) && __GNUC__ >= 14 && !defined(__clang__) && defined(__GLIBCXX__) && \
-    defined(_GLIBCXX_RELEASE) && _GLIBCXX_RELEASE >= 14 && __cplusplus >= 202002L
+    defined(_GLIBCXX_RELEASE) && _GLIBCXX_RELEASE >= 14 && __cplusplus >= 202002L && \
+    defined(_GLIBCXX_USE_CXX11_ABI) && _GLIBCXX_USE_CXX11_ABI
 static_assert(SEMVER_HAS_CONSTEXPR == 1, "GCC with libstdc++ 14+ must enable constexpr parsing in C++20");
 static_assert(SEMVER_HAS_CONSTEVAL_LITERAL == 1, "GCC with libstdc++ 14+ must evaluate the literal in C++20");
 #endif

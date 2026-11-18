@@ -7,11 +7,11 @@
 - The default component type is `std::uint32_t`. Use a wider type when a version or parsed range bound can exceed `UINT32_MAX`.
 - Constructors throw `std::out_of_range` for negative values or values that do not fit. `try_make` returns `std::nullopt` instead.
 - All range bounds must fit the chosen types, including bounds generated from shorthand. For example, `"255"` fails for `range_set<std::uint8_t>` because it needs the upper bound `<256.0.0-0`. Versions tested against a parsed range may use wider types. `satisfies` parses the range in the version's types, so a version with `std::uint8_t` components does not satisfy `"<256"`.
-- Bump operations throw `std::overflow_error`, while `inc` reports overflow with `std::nullopt`.
+- Bump operations throw `std::overflow_error`, while `inc` reports overflow with `std::nullopt`. The results differ too: `inc` with `major`, `minor`, or `patch` releases a prerelease whose lower components are zero (`inc(1.2.3-rc.1, patch)` gives `1.2.3`, `bump_patch()` gives `1.2.4`). `inc` with a prerelease change returns `std::nullopt` for a tag that would not increase the version, and `inc` with `major`, `minor`, or `patch` returns `std::nullopt` for any tag. See [Incrementing](reference.md#incrementing).
 
 ## Configuration and input size
 
-`SEMVER_MAX_INPUT_LENGTH` limits parser input to `512` bytes by default, including prefixes and surrounding whitespace. Longer input is rejected before parsing. Define it as a positive integer constant expression. Wrap a compound expression in parentheses, for example `(4 * 1024)`.
+`SEMVER_MAX_INPUT_LENGTH` limits parser input to `512` bytes by default, including prefixes and surrounding whitespace. Longer input is rejected before parsing. For `from_chars` the limit applies to the whole range `[first, last)`, even when the version is a short prefix of it. Define it as a positive integer constant expression. Wrap a compound expression in parentheses, for example `(4 * 1024)`.
 
 Override it directly or through a configuration header:
 
@@ -29,11 +29,21 @@ Use the same configuration, language standard, standard library mode (including 
 
 Prerelease and build metadata count toward the same input limit. The limit applies only to parsing: a version built by a constructor, `try_make`, or `inc` can be longer, and its text then does not parse back. The same holds for range text, which is usually longer than the range it came from.
 
-`clean`, `coerce`, and ranges accept only ASCII whitespace. Unicode spaces such as a no-break space are invalid characters.
+`clean`, `coerce`, and ranges accept only ASCII whitespace. Unicode spaces such as a no-break space are invalid characters. `coerce_mode::search` skips them like any other text before a number.
 
 ## Exceptions
 
-Constructors, bump operations, `from_string`, and the `_semver` literal report errors with exceptions by default. Define `SEMVER_THROW(msg)` before including `semver.hpp`, directly or in the configuration header, to call your own handler instead of every `throw`. It receives the error message as a string literal and must not return. The handler can be one expression or several statements:
+Constructors, bump operations, `from_string`, and the `_semver` literal report errors with exceptions by default:
+
+| Operation | Exception | Cause |
+| --- | --- | --- |
+| `version` constructors | `std::out_of_range` | a negative component or one that does not fit its type |
+| `version` constructors | `std::invalid_argument` | an invalid prerelease or build identifier |
+| `from_string` | `std::system_error` | any parse error. `code()` holds the `ec` of `parse`, such as `std::errc::result_out_of_range` for a component that does not fit |
+| `_semver` literal | `std::invalid_argument` | any parse error, including a component that does not fit `std::uint32_t` |
+| `bump_major`, `bump_minor`, `bump_patch` | `std::overflow_error` | the bumped component would overflow |
+
+Define `SEMVER_THROW(msg)` before including `semver.hpp`, directly or in the configuration header, to call your own handler instead of every `throw`. It receives the error message as a string literal and must not return. If it returns, the library continues with an invalid value: `from_string("1.2")` then gives `0.1.0`, and `version<std::uint8_t>{300, 2, 3}` gives `44.2.3`. The handler can be one expression or several statements, but it is expanded inside `constexpr` functions, so a single call to a `[[noreturn]]` function is recommended:
 
 ```cpp
 // my_semver_config.hpp
@@ -52,9 +62,9 @@ Unsupported forms include:
 - empty or ASCII-whitespace-only inputs
 - empty union branches such as `||`, `>=1 ||`, or `|| >=1`
 - `==`, commas, and leading-zero numeric components
-- prefixes such as `~>1.2.3`, `~=1.2.3`, `V1.2.3`, `vv1.2.3`, or `v` before a wildcard (`vx`)
+- prefixes such as `~>=1.2.3`, `^=1.2.3`, `V1.2.3`, `vv1.2.3`, or `v` before a wildcard (`vx`)
 - whitespace inside an operator, such as `> =1.2.3`
-- hyphen ranges combined with other constraints, such as `>=1 2 - 3` or `1 - 2 <3`, or with an operator on an end, such as `~1 - 2`
+- hyphen ranges combined with other constraints, such as `>=1 2 - 3` or `1 - 2 <3`, or with an operator other than `=` on an end, such as `~1 - 2`
 - a hyphen without whitespace on both sides, such as `1 -2`
 - build metadata on partial or wildcard versions, such as `1.2+build` or `1.x+build`
 - repeated or detached build metadata, such as `1.2.3+b+c` or `1.2.3 +b`
@@ -91,6 +101,8 @@ Runtime use requires only C++17.
 
 Known configurations where a flag is `0` although the language supports the feature:
 
+- GCC 9 to 11, or any compiler with libstdc++ before 12: all compile-time flags, because their `std::string` is not `constexpr` (`__cpp_lib_constexpr_string` below `201907L`).
+- libstdc++ with the old string ABI (`_GLIBCXX_USE_CXX11_ABI=0`): all compile-time flags, for the same reason.
 - Clang with libstdc++ before 13: all compile-time flags.
 - MSVC before 19.30 (Visual Studio 2019): `SEMVER_HAS_CONSTEXPR_OPTIONAL` and `SEMVER_HAS_CONSTEXPR_RANGES`. Core operations and `coerce` stay available. Other functions of these groups can still be evaluated at compile time when they assign no version and store no range comparator, as in 1.0.x: a failed `try_parse` or `clean`, `inc` on overflow, `satisfies`, and a `try_parse_range` that rejects its first term. Other calls are not guaranteed to work there.
 - clang-cl with the MSVC standard library: `SEMVER_HAS_CONSTEXPR_OPTIONAL` and `SEMVER_HAS_CONSTEXPR_RANGES`.
