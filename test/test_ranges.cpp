@@ -1361,6 +1361,24 @@ TEST_CASE("diagnose_range reports the position and reason of parse errors") {
   const std::string long_range(semver::max_input_length + 1, ' ');
   CHECK(semver::diagnose_range(long_range).reason == parse_error::input_too_long);
   CHECK(semver::diagnose_range(long_range).position == 0);
+  CHECK(semver::diagnose_range(long_range).hint == semver::parse_hint::input_limit);
+  // A bound that a wider type holds gets a hint, a number beyond std::uint64_t does not.
+  using semver::parse_hint;
+  CHECK(semver::diagnose_range<std::uint8_t>("1 || ^255.0.0").hint == parse_hint::wider_type);
+  CHECK(semver::diagnose_range<std::uint8_t>("0 - 255.255.256").hint == parse_hint::wider_type);
+  CHECK(semver::diagnose_range<std::uint8_t>("256 - 2").hint == parse_hint::wider_type);
+  // Overflow is reported first, but the range is invalid with any type: a hyphen after >=.
+  CHECK(semver::diagnose_range<std::uint8_t>(">=256 - 2").reason == parse_error::overflow);
+  CHECK(semver::diagnose_range<std::uint8_t>(">=256 - 2").hint == parse_hint::none);
+  CHECK(semver::diagnose_range<std::uint8_t>(">=18446744073709551616").hint == parse_hint::none);
+  CHECK(semver::diagnose_range<std::uint64_t>("^18446744073709551615").reason == parse_error::overflow);
+  CHECK(semver::diagnose_range<std::uint64_t>("^18446744073709551615").hint == parse_hint::none);
+  CHECK(semver::diagnose_range<std::uint8_t>("1.2.3>=1").hint == parse_hint::none);
+  // The bound that overflows is already std::uint64_t.
+  CHECK(semver::diagnose_range<std::uint8_t, std::uint64_t, std::uint64_t>("~1.18446744073709551615").reason == parse_error::overflow);
+  CHECK(semver::diagnose_range<std::uint8_t, std::uint64_t, std::uint64_t>("~1.18446744073709551615").hint == parse_hint::none);
+  CHECK(semver::diagnose_range<std::uint64_t, std::uint8_t, std::uint8_t>("^18446744073709551615").hint == parse_hint::none);
+  CHECK(semver::diagnose_range<std::uint64_t, std::uint8_t, std::uint8_t>("<=1.256").hint == parse_hint::wider_type);
   CHECK(semver::diagnose_range(std::string_view{"1.2.3\0", 6}).reason == parse_error::invalid_character);
   CHECK(semver::diagnose_range(std::string_view{"1.2.3\0", 6}).position == 5);
 }

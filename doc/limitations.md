@@ -11,7 +11,7 @@
 
 ## Configuration and input size
 
-`SEMVER_MAX_INPUT_LENGTH` limits parser input to `512` bytes by default, including prefixes and surrounding whitespace. Longer input is rejected before parsing. For `from_chars` the limit applies to the whole range `[first, last)`, even when the version is a short prefix of it. Define it as a positive integer constant expression. Wrap a compound expression in parentheses, for example `(4 * 1024)`.
+`SEMVER_MAX_INPUT_LENGTH` limits parser input to `512` bytes by default, including prefixes and surrounding whitespace. Longer input is rejected before parsing. For `from_chars` the limit applies to the whole range `[first, last)`, even when the version is a short prefix of it. Define it as a positive integer constant expression that fits `std::size_t`. Zero, a negative value, or a value that does not fit fails to compile. Its value is also available as `semver::max_input_length`.
 
 Override it directly or through a configuration header:
 
@@ -37,13 +37,13 @@ Constructors, bump operations, `from_string`, and the `_semver` literal report e
 
 | Operation | Exception | Cause |
 | --- | --- | --- |
-| `version` constructors | `std::out_of_range` | a negative component or one that does not fit its type |
+| `version` constructors | `std::out_of_range` | a negative component or one that does not fit its type. The message names it, such as `semver: minor out of range` |
 | `version` constructors | `std::invalid_argument` | an invalid prerelease or build identifier |
-| `from_string` | `std::system_error` | any parse error. `code()` holds the `ec` of `parse`, such as `std::errc::result_out_of_range` for a component that does not fit |
-| `_semver` literal | `std::invalid_argument` | any parse error, including a component that does not fit `std::uint32_t` |
+| `from_string` | `std::system_error` | any parse error. `code()` holds the `ec` of `parse`, such as `std::errc::result_out_of_range` for a component that does not fit. `what()` shows the input, position, reason, and hint |
+| `_semver` literal | `std::invalid_argument` | any parse error, including a component that does not fit `std::uint32_t`. `what()` shows the literal, position, and reason |
 | `bump_major`, `bump_minor`, `bump_patch` | `std::overflow_error` | the bumped component would overflow |
 
-Define `SEMVER_THROW(msg)` before including `semver.hpp`, directly or in the configuration header, to call your own handler instead of every `throw`. It receives the error message as a string literal and must not return. If it returns, the library continues with an invalid value: `from_string("1.2")` then gives `0.1.0`, and `version<std::uint8_t>{300, 2, 3}` gives `44.2.3`. The handler can be one expression or several statements, but it is expanded inside `constexpr` functions, so a single call to a `[[noreturn]]` function is recommended:
+Define `SEMVER_THROW(msg)` before including `semver.hpp`, directly or in the configuration header, to call your own handler instead of every `throw`. It receives the error message as a string literal and must not return. The literal does not contain the input: `from_string` passes `semver: invalid version`. Call `diagnose` for the position and reason. If it returns, the library continues with an invalid value: `from_string("1.2")` then gives `0.1.0`, and `version<std::uint8_t>{300, 2, 3}` gives `44.2.3`. The handler can be one expression or several statements, but it is expanded inside `constexpr` functions, so a single call to a `[[noreturn]]` function is recommended:
 
 ```cpp
 // my_semver_config.hpp

@@ -21,6 +21,15 @@ int main() {
 }
 ```
 
+Invalid input reports where and why parsing fails, with a hint when one helps:
+
+```cpp
+const auto diagnostic = semver::diagnose("v1.2");
+// diagnostic.position == 0, message() is "invalid character", hint_message() is "try semver::coerce".
+// semver::from_string("v1.2") throws std::system_error, its what() starts with
+// semver: invalid version "v1.2" at 0: invalid character (try semver::coerce)
+```
+
 ## Features
 
 - SemVer 2.0.0 parsing and validation with configurable input limits.
@@ -28,7 +37,7 @@ int main() {
 - Compare versions and match ranges across different component types.
 - Wildcard, partial, comparator, tilde (`~`), caret (`^`), and hyphen (`1.2 - 2.3`) ranges. Combine constraints with spaces (AND) or `||` (OR).
 - Range matching, intersection checks, minimum-version queries, and range text output.
-- Parse diagnostics with the error position and reason (`diagnose`, `diagnose_range`).
+- Parse diagnostics with the error position, reason, and hint (`diagnose`, `diagnose_range`). Exception messages show the input.
 - `from_chars`/`to_chars`, streams, `std::hash`, and optional `std::format` support.
 - Lenient `clean` and `coerce` for Git tags such as `v1.2.3` and partial versions such as `1.2`.
 - Compile-time parsing where the compiler and standard library support it.

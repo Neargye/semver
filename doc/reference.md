@@ -140,12 +140,16 @@ enum class parse_error : std::uint8_t {
   empty_identifier, overflow, missing_whitespace, unsupported_term, invalid_hyphen_range
 };
 
+enum class parse_hint : std::uint8_t { none, use_clean, use_coerce, wider_type, input_limit };
+
 struct parse_diagnostic {
   std::size_t position;
   parse_error reason;
+  parse_hint hint;
   explicit operator bool() const noexcept;
   std::errc code() const noexcept;
   std::string_view message() const noexcept;
+  std::string_view hint_message() const noexcept;
 };
 
 template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
@@ -171,6 +175,17 @@ parse_diagnostic diagnose_range(std::string_view text) noexcept;
 | `invalid_hyphen_range` | `1 - >=2`, `1 - 2 3`, `>=1 - 2`, `1 - 2 - 3` | the offending term or hyphen |
 
 An `overflow` position follows `parse`. A version component points to its first digit beyond `std::uint64_t`, or to its last digit when it fits `std::uint64_t` but not the component type. A range operand beyond `std::uint64_t` points to that digit as well. Any other range bound that does not fit, including a computed one such as the upper bound of `^255` for `std::uint8_t`, points to the start of its term.
+
+`hint` suggests what may help, and `hint_message()` returns it as a short English phrase, empty for `none`:
+
+| Hint | When | Example |
+|---|---|---|
+| `use_clean` | `clean` accepts the version text | `v1.2.3`, `" 1.2.3 "` |
+| `use_coerce` | `coerce` reads the version core, the error is not past its digits and dots, and `coerce` keeps a prerelease or build after them | `1.2`, `01.2.3`, `1.2.3.4`, `v1.2`, `1.2-rc` |
+| `wider_type` | the text is valid with `std::uint64_t` components | `256.0.0` for `std::uint8_t` |
+| `input_limit` | the text is longer than `max_input_length` | |
+
+`coerce` keeps only what it reads, so `coerce("1.2.3.4")` gives `1.2.3`. An error in a prerelease or build gives `none`, because `coerce` would drop it.
 
 ## Parsing
 
@@ -198,7 +213,7 @@ All parsing respects the component types and `SEMVER_MAX_INPUT_LENGTH`.
 - `parse` requires the whole string to be valid.
 - `from_chars` reads the longest SemVer prefix, and `ptr` points past it. If no complete version prefix exists, it returns `invalid_argument` with `ptr == first`. A component that overflows its type gives `result_out_of_range` with `ptr` at the end of the prefix it read. Check `ptr == last` when the whole input must be a version: `"1.2.3-rc.01"` succeeds as `1.2.3-rc.0` with `ptr` before the final `1`. `SEMVER_MAX_INPUT_LENGTH` applies to the whole range `[first, last)`, not only to the prefix: a 600-byte buffer that starts with `"1.2.3 "` gives `value_too_large` with `ptr == first`. Pass a `last` no further than `first + semver::max_input_length` when the version is at the start of a longer buffer.
 - `try_parse` returns `std::nullopt` on a parse error.
-- `from_string` throws `std::system_error` on a parse error. Its `code()` holds the `ec` of `parse`. See [Exceptions](limitations.md#exceptions) for the other throwing operations.
+- `from_string` throws `std::system_error` on a parse error. Its `code()` holds the `ec` of `parse`. Its `what()` shows the input (at most 64 bytes, escaped), the position, the reason, and the hint of `diagnose`, for example `semver: invalid version "v1.2.3" at 0: invalid character (semver::clean accepts it)`. The standard library appends the text of the code. See [Exceptions](limitations.md#exceptions) for the other throwing operations.
 - `valid` checks whether the whole string is valid and fits the chosen limits.
 
 `parse` and `from_chars` leave `output` unchanged on failure. Parsing may allocate, and allocation exceptions propagate to the caller.
@@ -534,7 +549,7 @@ static_assert([] { return "1.2.3-alpha"_semver.prerelease_tag() == "alpha"; }())
 #endif
 ```
 
-At run time an invalid literal throws `std::invalid_argument` (`from_string` throws `std::system_error`). When `SEMVER_HAS_CONSTEVAL_LITERAL == 1`, the literal also works in constant evaluation, as in the `static_assert` above, and an invalid literal there is a compile error. Letting the returned version escape constant evaluation, even into a `constexpr` variable, is not portable across standard libraries.
+At run time an invalid literal throws `std::invalid_argument` (`from_string` throws `std::system_error`). Its `what()` shows the literal, the position, and the reason, such as `semver: invalid semver literal "1.2.x" at 4: invalid character`. When `SEMVER_HAS_CONSTEVAL_LITERAL == 1`, the literal also works in constant evaluation, as in the `static_assert` above, and an invalid literal there is a compile error. Letting the returned version escape constant evaluation, even into a `constexpr` variable, is not portable across standard libraries.
 
 ## Constants and feature flags
 

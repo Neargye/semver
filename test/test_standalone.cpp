@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2018 - 2026 Daniil Goncharov <neargye@gmail.com>.
 
+// An unparenthesized expression must limit the whole input, not change the precedence of the checks.
+#define SEMVER_MAX_INPUT_LENGTH 1 ? 16 : 8
 #include <semver.hpp>
 
 #if defined(SEMVER_CONSTEXPR_CORE) || defined(SEMVER_CONSTEXPR_OPTIONAL) || defined(SEMVER_CONSTEXPR_RANGES) || defined(SEMVER_THREE_WAY_COMPARISON) || defined(SEMVER_DETAIL_RAISE) || defined(SEMVER_DETAIL_THROW) || defined(SEMVER_DETAIL_CONSTEXPR_MSVC2019)
@@ -35,7 +37,16 @@ static_assert(SEMVER_HAS_CONSTEXPR_CORE || !SEMVER_HAS_CONSTEXPR_OPTIONAL);
 static_assert(SEMVER_HAS_CONSTEXPR_OPTIONAL || !SEMVER_HAS_CONSTEXPR_RANGES);
 static_assert(SEMVER_HAS_CONSTEVAL_LITERAL == SEMVER_HAS_CONSTEXPR_CORE);
 
+static_assert(semver::max_input_length == 16);
+
+// Both stream operators must compile with semver.hpp as the only include.
+template std::ostream& semver::operator<<(std::ostream&, const semver::version<>&);
+template std::ostream& semver::operator<<(std::ostream&, const semver::range_set<>&);
+
 int main() {
   semver::version<> v;
-  return semver::parse("1.2.3", v) && v.major() == 1 ? 0 : 1;
+  const bool parsed = semver::parse("1.2.3", v) && v.major() == 1;
+  const bool limited = semver::valid("1.2.3-aaaaaaaaaa") && !semver::valid("1.2.3-aaaaaaaaaaa") &&
+                       semver::satisfies(v, "      >=1.0.0 <2") && !semver::satisfies(v, "       >=1.0.0 <2");
+  return parsed && limited ? 0 : 1;
 }

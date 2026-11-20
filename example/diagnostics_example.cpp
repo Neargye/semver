@@ -16,7 +16,10 @@ void print_error(std::string_view input, semver::from_chars_result result) {
 }
 
 void print_diagnostic(std::string_view input, semver::parse_diagnostic diagnostic) {
-  std::cerr << '"' << input << "\": " << diagnostic.message() << " at byte " << diagnostic.position << '\n';
+  std::cerr << '"' << input << "\": " << diagnostic.message() << " at byte " << diagnostic.position;
+  if (!diagnostic.hint_message().empty())
+    std::cerr << " (" << diagnostic.hint_message() << ')';
+  std::cerr << '\n';
 }
 } // namespace
 
@@ -36,10 +39,17 @@ int main() {
     return 1;
   print_error(invalid_range, invalid_result);
 
-  // diagnose and diagnose_range report the same position with a specific reason.
-  print_diagnostic(invalid_version, semver::diagnose(invalid_version)); // invalid character, byte 4
+  // diagnose and diagnose_range report the same position with a specific reason and, when one helps, a hint.
+  print_diagnostic(invalid_version, semver::diagnose(invalid_version)); // invalid character, byte 4 (try semver::coerce)
   print_diagnostic(invalid_range, semver::diagnose_range(invalid_range)); // unexpected end of input, byte 10
-  print_diagnostic("01.2.3", semver::diagnose("01.2.3")); // leading zero, byte 1
+  print_diagnostic("v1.2.3", semver::diagnose("v1.2.3")); // invalid character, byte 0 (semver::clean accepts it)
+
+  // from_string puts the input and the same diagnostic into its exception.
+  try {
+    (void)semver::from_string("01.2.3");
+  } catch (const std::system_error& e) {
+    std::cerr << e.what() << '\n'; // semver: invalid version "01.2.3" at 1: leading zero ... (try semver::coerce): ...
+  }
 
   // Validate once to distinguish invalid syntax from a version that does not match.
   // Reuse the parsed range instead of reparsing it for every version via satisfies.

@@ -174,7 +174,9 @@ TEST_CASE("direct construction validates component conversions") {
   }
 
   SUBCASE("values outside explicit component storage are rejected") {
-    CHECK_THROWS_AS((semver::version<std::uint8_t>(256, 2, 3)), std::out_of_range);
+    CHECK_THROWS_WITH_AS((semver::version<std::uint8_t>(256, 2, 3)), "semver: major out of range", std::out_of_range);
+    CHECK_THROWS_WITH_AS((semver::version<std::uint8_t>(1, 256, 3)), "semver: minor out of range", std::out_of_range);
+    CHECK_THROWS_WITH_AS((semver::version<std::uint8_t>(1, 2, -3)), "semver: patch out of range", std::out_of_range);
     CHECK_THROWS_AS((semver::version<>(std::numeric_limits<std::uint64_t>::max(), 2, 3)), std::out_of_range);
   }
 
@@ -594,7 +596,9 @@ TEST_CASE("_semver literal at run time") {
   const auto long_tag = "1.2.3-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"_semver;
   CHECK(long_tag.prerelease_tag().size() == 56);
   CHECK(semver::literals::operator""_semver("1.2.3", 5) == semver::version<>{1, 2, 3});
-  CHECK_THROWS_WITH_AS((void)"1.2.x"_semver, "semver: invalid semver literal", std::invalid_argument);
+  CHECK_THROWS_WITH_AS((void)"1.2.x"_semver, "semver: invalid semver literal \"1.2.x\" at 4: invalid character", std::invalid_argument);
+  // A literal gets no hint: clean, coerce, or a wider type do not apply to source text.
+  CHECK_THROWS_WITH_AS((void)"v1.2.3"_semver, "semver: invalid semver literal \"v1.2.3\" at 0: invalid character", std::invalid_argument);
   CHECK_THROWS_AS((void)"01.2.3"_semver, std::invalid_argument);
   CHECK_THROWS_AS((void)semver::literals::operator""_semver("1.2.3\0x", 7), std::invalid_argument);
   const std::string over_limit = "1.2.3-" + std::string(semver::max_input_length, 'a');
