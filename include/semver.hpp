@@ -1650,60 +1650,57 @@ namespace detail {
 
   enum class upper_component : std::uint8_t { major, minor, patch };
 
-  // Upper bound after the selected component. Fails on overflow instead of carrying.
+  // The wider of two component types, L when both are equally wide.
+  template <typename L, typename R>
+  using wider_t = std::conditional_t<(std::numeric_limits<L>::digits >= std::numeric_limits<R>::digits), L, R>;
+
+  // The largest bound of type Int: range bounds are computed in std::uint64_t, also for a wider Int.
+  template <typename Int>
+  constexpr std::uint64_t max_bound() noexcept {
+    return sizeof(Int) > sizeof(std::uint64_t) ? (std::numeric_limits<std::uint64_t>::max)() : static_cast<std::uint64_t>((std::numeric_limits<Int>::max)());
+  }
+
+  // Upper bound after the selected component, failing on overflow instead of carrying. Later components are checked.
   template <typename I1, typename I2, typename I3, typename Emit>
   SEMVER_CONSTEXPR_RANGES bool push_next_upper(std::uint64_t maj, std::uint64_t min_, std::uint64_t pat, upper_component component, Emit& emit) {
-    if (!version_components_in_range<I1, I2, I3>(maj, min_, pat))
-      return false;
-
     if (component == upper_component::patch)
-      return pat < (std::numeric_limits<I3>::max)() && push_upper<I1, I2, I3>(maj, min_, pat + 1, emit);
+      return pat < max_bound<I3>() && push_upper<I1, I2, I3>(maj, min_, pat + 1, emit);
     if (component == upper_component::minor)
-      return min_ < (std::numeric_limits<I2>::max)() && push_upper<I1, I2, I3>(maj, min_ + 1, 0, emit);
+      return min_ < max_bound<I2>() && push_upper<I1, I2, I3>(maj, min_ + 1, 0, emit);
 
-    return maj < (std::numeric_limits<I1>::max)() && push_upper<I1, I2, I3>(maj + 1, 0, 0, emit);
+    return maj < max_bound<I1>() && push_upper<I1, I2, I3>(maj + 1, 0, 0, emit);
   }
 
   // Lower bound >=M.(m+1).0 or >=(M+1).0.0 after a partial operand, starting at -0 under include. Fails on overflow.
   template <typename I1, typename I2, typename I3, typename Emit>
   SEMVER_CONSTEXPR_RANGES bool push_next_lower(std::uint64_t maj, std::uint64_t min_, upper_component component, Emit& emit) {
-    if (!version_components_in_range<I1, I2, I3>(maj, min_, 0))
-      return false;
     if (component == upper_component::minor)
-      return min_ < (std::numeric_limits<I2>::max)() && push_comparator<I1, I2, I3>(maj, min_ + 1, 0, {}, range_operator::greater_or_equal, emit, true);
+      return min_ < max_bound<I2>() && push_comparator<I1, I2, I3>(maj, min_ + 1, 0, {}, range_operator::greater_or_equal, emit, true);
 
-    return maj < (std::numeric_limits<I1>::max)() && push_comparator<I1, I2, I3>(maj + 1, 0, 0, {}, range_operator::greater_or_equal, emit, true);
+    return maj < max_bound<I1>() && push_comparator<I1, I2, I3>(maj + 1, 0, 0, {}, range_operator::greater_or_equal, emit, true);
   }
 
+  // The component after which the version line of an operand ends: 1 ends before 2.0.0, 1.2 and 1.2.3 before 1.3.0.
+  SEMVER_CONSTEXPR_OPTIONAL upper_component line_component(const partial_version& pv) noexcept {
+    return pv.minor.has_value() ? upper_component::minor : upper_component::major;
+  }
+
+  // Caret locks the leftmost non-zero component.
+  SEMVER_CONSTEXPR_OPTIONAL upper_component caret_component(const partial_version& pv) noexcept {
+    if (pv.major.value_or(0) > 0 || !pv.minor.has_value())
+      return upper_component::major;
+
+    return pv.minor.value_or(0) > 0 || !pv.patch.has_value() ? upper_component::minor : upper_component::patch;
+  }
+
+  // The operand as a lower bound, and the upper bound after the selected component.
   template <typename I1, typename I2, typename I3, typename Emit>
-  SEMVER_CONSTEXPR_RANGES bool expand_to_next_line(const partial_version& pv, Emit& emit, bool include_prerelease_from_zero) {
+  SEMVER_CONSTEXPR_RANGES bool expand_to_next(const partial_version& pv, upper_component component, Emit& emit, bool include_prerelease_from_zero) {
     const auto maj = pv.major.value_or(0);
     const auto min_ = pv.minor.value_or(0);
     const auto pat = pv.patch.value_or(0);
-    if (!push_comparator<I1, I2, I3>(maj, min_, pat, pv.prerelease, range_operator::greater_or_equal, emit, include_prerelease_from_zero))
-      return false;
-
-    const auto component = pv.minor.has_value() ? upper_component::minor : upper_component::major;
-    return push_next_upper<I1, I2, I3>(maj, min_, pat, component, emit);
-  }
-
-  // Lock the leftmost non-zero component.
-  template <typename I1, typename I2, typename I3, typename Emit>
-  SEMVER_CONSTEXPR_RANGES bool expand_caret(const partial_version& pv, Emit& emit) {
-    const auto maj = pv.major.value_or(0);
-    const auto min_ = pv.minor.value_or(0);
-    const auto pat = pv.patch.value_or(0);
-    // As in node-semver 7.8.5, only omitted components start at -0 under include: ^1.2 does, ^0.2.3 does not.
-    const auto include_prerelease_from_zero = pv.prerelease.empty() && pv.is_partial();
-    if (!push_comparator<I1, I2, I3>(maj, min_, pat, pv.prerelease, range_operator::greater_or_equal, emit, include_prerelease_from_zero))
-      return false;
-
-    if (maj > 0 || !pv.minor.has_value())
-      return push_next_upper<I1, I2, I3>(maj, min_, pat, upper_component::major, emit);
-    if (min_ > 0 || !pv.patch.has_value())
-      return push_next_upper<I1, I2, I3>(maj, min_, pat, upper_component::minor, emit);
-
-    return push_next_upper<I1, I2, I3>(maj, min_, pat, upper_component::patch, emit);
+    return push_comparator<I1, I2, I3>(maj, min_, pat, pv.prerelease, range_operator::greater_or_equal, emit, include_prerelease_from_zero) &&
+           push_next_upper<I1, I2, I3>(maj, min_, pat, component, emit);
   }
 
   template <typename I1, typename I2, typename I3, typename Emit>
@@ -1713,10 +1710,10 @@ namespace detail {
     const auto pat = pv.patch.value_or(0);
     if (pv.is_partial()) {
       // A partial operand stands for its whole version line: =1.2 is 1.2, <=1.2 is <1.3.0-0, and >1.2 is >=1.3.0.
-      const auto component = pv.minor.has_value() ? upper_component::minor : upper_component::major;
+      const auto component = line_component(pv);
       switch (op) {
       case range_operator::equal:
-        return expand_to_next_line<I1, I2, I3>(pv, emit, true);
+        return expand_to_next<I1, I2, I3>(pv, component, emit, true);
       case range_operator::less_or_equal:
         return push_next_upper<I1, I2, I3>(maj, min_, pat, component, emit);
       case range_operator::greater:
@@ -1758,19 +1755,16 @@ namespace detail {
 
     switch (term.kind) {
     case term_kind::bare:
-      return pv.is_partial()
-        ? expand_to_next_line<I1, I2, I3>(pv, emit, true)
-        : expand_comparator<I1, I2, I3>(pv, range_operator::equal, emit);
+      return expand_comparator<I1, I2, I3>(pv, range_operator::equal, emit);
     case term_kind::tilde:
-      // ~1.2 starts at -0 under include like 1.2, ~1.2.3 at its release (node-semver 7.8.5).
-      return expand_to_next_line<I1, I2, I3>(pv, emit, pv.prerelease.empty() && pv.is_partial());
     case term_kind::caret:
-      return expand_caret<I1, I2, I3>(pv, emit);
+      // node-semver 7.8.5: only omitted components start at -0 under include (~1.2, ^1.2, not ~1.2.3, ^0.2.3).
+      return expand_to_next<I1, I2, I3>(pv, term.kind == term_kind::caret ? caret_component(pv) : line_component(pv), emit, pv.prerelease.empty() && pv.is_partial());
     case term_kind::hyphen_lower:
       // Like >=, but a lower end without prerelease always starts at -0 under include, as in node-semver.
       return push_comparator<I1, I2, I3>(*pv.major, pv.minor.value_or(0), pv.patch.value_or(0), pv.prerelease, range_operator::greater_or_equal, emit, pv.prerelease.empty());
     case term_kind::hyphen_upper:
-      // node-semver writes a complete upper end as <M.m.(p+1)-0 under include. That is the same set as <=M.m.p, which cannot overflow.
+      // node-semver gives <M.m.(p+1)-0 under include: the same set as <=M.m.p, which cannot overflow.
       return expand_comparator<I1, I2, I3>(pv, range_operator::less_or_equal, emit);
     case term_kind::comparator:
       break;
@@ -2214,8 +2208,11 @@ namespace detail {
   };
 
   template <typename O1, typename O2, typename O3, typename I1, typename I2, typename I3>
-  SEMVER_CONSTEXPR_CORE version<O1, O2, O3> convert_range_version(const version<I1, I2, I3>& value) {
-    return version<O1, O2, O3>{static_cast<O1>(value.major()), static_cast<O2>(value.minor()), static_cast<O3>(value.patch()), value.prerelease_tag()};
+  SEMVER_CONSTEXPR_CORE decltype(auto) convert_range_version(const version<I1, I2, I3>& value) {
+    if constexpr (std::is_same_v<version<O1, O2, O3>, version<I1, I2, I3>>)
+      return value;
+    else
+      return version<O1, O2, O3>{static_cast<O1>(value.major()), static_cast<O2>(value.minor()), static_cast<O3>(value.patch()), value.prerelease_tag()};
   }
 
   template <typename I1, typename I2, typename I3>
@@ -2230,32 +2227,38 @@ namespace detail {
     return std::nullopt;
   }
 
+  // Intersections change only at bounds, successors, or core edges.
+  template <typename O1, typename O2, typename O3, typename Visitor>
+  SEMVER_CONSTEXPR_RANGES bool visit_bound_candidates(const version<O1, O2, O3>& bound, Visitor& visitor) {
+    if (visitor(bound))
+      return true;
+    if (bound.prerelease_tag() != "0" && visitor(version<O1, O2, O3>{bound.major(), bound.minor(), bound.patch(), "0"}))
+      return true;
+
+    if (bound.is_prerelease()) {
+      if (visitor(version<O1, O2, O3>{bound.major(), bound.minor(), bound.patch()}))
+        return true;
+
+      // assign, not std::string{sv}: Clang with libstdc++ cannot constant-evaluate the latter.
+      std::string prerelease;
+      prerelease.assign(bound.prerelease_tag());
+      prerelease += ".0";
+      if (visitor(version<O1, O2, O3>{bound.major(), bound.minor(), bound.patch(), prerelease}))
+        return true;
+    }
+
+    if (const auto next = next_core(bound)) {
+      if (visitor(*next) || visitor(version<O1, O2, O3>{next->major(), next->minor(), next->patch(), "0"}))
+        return true;
+    }
+    return false;
+  }
+
   template <typename O1, typename O2, typename O3, typename I1, typename I2, typename I3, typename Visitor>
   SEMVER_CONSTEXPR_RANGES bool visit_branch_candidates(const comparator_set<I1, I2, I3>& branch, Visitor&& visitor) {
-    // Intersections change only at bounds, successors, or core edges.
     for (const auto& comparator : branch.comparators()) {
-      const auto bound = convert_range_version<O1, O2, O3>(comparator.bound);
-      if (visitor(bound))
+      if (visit_bound_candidates(convert_range_version<O1, O2, O3>(comparator.bound), visitor))
         return true;
-      if (bound.prerelease_tag() != "0" && visitor(version<O1, O2, O3>{bound.major(), bound.minor(), bound.patch(), "0"}))
-        return true;
-
-      if (bound.is_prerelease()) {
-        if (visitor(version<O1, O2, O3>{bound.major(), bound.minor(), bound.patch()}))
-          return true;
-
-        // assign, not std::string{sv}: Clang cannot constant-evaluate the latter with libstdc++.
-        std::string prerelease;
-        prerelease.assign(bound.prerelease_tag());
-        prerelease += ".0";
-        if (visitor(version<O1, O2, O3>{bound.major(), bound.minor(), bound.patch(), prerelease}))
-          return true;
-      }
-
-      if (const auto next = next_core(bound)) {
-        if (visitor(*next) || visitor(version<O1, O2, O3>{next->major(), next->minor(), next->patch(), "0"}))
-          return true;
-      }
     }
     return false;
   }
@@ -2394,9 +2397,9 @@ template <typename I1, typename I2, typename I3>
 // Returns true if a version can satisfy both range sets.
 template <typename L1, typename L2, typename L3, typename R1, typename R2, typename R3>
 [[nodiscard]] SEMVER_CONSTEXPR_RANGES bool intersects(const range_set<L1, L2, L3>& lhs, const range_set<R1, R2, R3>& rhs, prerelease_policy policy = prerelease_policy::exclude) {
-  using I1 = std::conditional_t<(std::numeric_limits<L1>::digits >= std::numeric_limits<R1>::digits), L1, R1>;
-  using I2 = std::conditional_t<(std::numeric_limits<L2>::digits >= std::numeric_limits<R2>::digits), L2, R2>;
-  using I3 = std::conditional_t<(std::numeric_limits<L3>::digits >= std::numeric_limits<R3>::digits), L3, R3>;
+  using I1 = detail::wider_t<L1, R1>;
+  using I2 = detail::wider_t<L2, R2>;
+  using I3 = detail::wider_t<L3, R3>;
 
   for (const auto& lhs_branch : detail::range_set_access::branches(lhs)) {
     for (const auto& rhs_branch : detail::range_set_access::branches(rhs)) {
@@ -2423,8 +2426,102 @@ template <typename L1, typename L2, typename L3, typename R1, typename R2, typen
 }
 
 namespace detail {
-  // Increment the last numeric identifier without limiting it to a machine integer, or append .0 if there is none,
-  // as node-semver does: alpha.1.beta becomes alpha.2.beta, alpha becomes alpha.0. tag must be a valid, non-empty prerelease.
+  // Whether rs admits a version at or above v (Above) or at or below v, counting versions beyond the component types.
+  template <bool Above, typename V1, typename V2, typename V3, typename R1, typename R2, typename R3>
+  SEMVER_CONSTEXPR_RANGES bool admits_from(const range_set<R1, R2, R3>& rs, const version<V1, V2, V3>& v, prerelease_policy policy) {
+    using I1 = detail::wider_t<V1, R1>;
+    using I2 = detail::wider_t<V2, R2>;
+    using I3 = detail::wider_t<V3, R3>;
+
+    const auto& bound = convert_range_version<I1, I2, I3>(v);
+    for (const auto& branch : range_set_access::branches(rs)) {
+      // A branch with only lower bounds admits releases above any version.
+      if constexpr (Above) {
+        if (!has_upper_bound(branch))
+          return true;
+      }
+
+      const auto matches = [&](const version<I1, I2, I3>& candidate) {
+        if ((Above ? !(candidate < bound) : !(bound < candidate)) && branch.contains(candidate, policy))
+          return true;
+
+        // A release with a patch above the stored type is above every version with the same major and minor.
+        if (candidate.patch() != (std::numeric_limits<I3>::max)() || !contains_above_patch(branch, candidate.major(), candidate.minor()))
+          return false;
+        auto comparison = compare_numbers(candidate.major(), bound.major());
+        if (comparison == 0)
+          comparison = compare_numbers(candidate.minor(), bound.minor());
+        return Above ? comparison >= 0 : comparison < 0;
+      };
+
+      if (matches(version<I1, I2, I3>{I1{}, I2{}, I3{}}) || matches(version<I1, I2, I3>{I1{}, I2{}, I3{}, "0"}) ||
+          visit_branch_candidates<I1, I2, I3>(branch, matches) || visit_bound_candidates(bound, matches))
+        return true;
+    }
+    return false;
+  }
+} // namespace semver::detail
+
+// True if rs admits a version and v is above all of them (node-semver gtr). Versions beyond the types count.
+template <typename V1, typename V2, typename V3, typename R1, typename R2, typename R3>
+[[nodiscard]] SEMVER_CONSTEXPR_RANGES bool gtr(const version<V1, V2, V3>& v, const range_set<R1, R2, R3>& rs, prerelease_policy policy = prerelease_policy::exclude) {
+  return !detail::admits_from<true>(rs, v, policy) && detail::admits_from<true>(rs, version<V1, V2, V3>{V1{}, V2{}, V3{}, "0"}, policy);
+}
+
+// True if rs admits a version and v is below all of them (node-semver ltr). Versions beyond the types count.
+template <typename V1, typename V2, typename V3, typename R1, typename R2, typename R3>
+[[nodiscard]] SEMVER_CONSTEXPR_RANGES bool ltr(const version<V1, V2, V3>& v, const range_set<R1, R2, R3>& rs, prerelease_policy policy = prerelease_policy::exclude) {
+  return !detail::admits_from<false>(rs, v, policy) && detail::admits_from<true>(rs, version<V1, V2, V3>{V1{}, V2{}, V3{}, "0"}, policy);
+}
+
+// True if dom matches every version sub matches (node-semver subset, but across all OR branches of dom).
+// Versions beyond the types count. A sub that matches nothing is a subset of any range.
+template <typename S1, typename S2, typename S3, typename D1, typename D2, typename D3>
+[[nodiscard]] SEMVER_CONSTEXPR_RANGES bool subset(const range_set<S1, S2, S3>& sub, const range_set<D1, D2, D3>& dom, prerelease_policy policy = prerelease_policy::exclude) {
+  using I1 = detail::wider_t<S1, D1>;
+  using I2 = detail::wider_t<S2, D2>;
+  using I3 = detail::wider_t<S3, D3>;
+
+  const auto& dom_branches = detail::range_set_access::branches(dom);
+  bool dom_unbounded = false;
+  for (const auto& dom_branch : dom_branches) {
+    if (!detail::has_upper_bound(dom_branch))
+      dom_unbounded = true;
+  }
+
+  for (const auto& branch : detail::range_set_access::branches(sub)) {
+    // A branch with only lower bounds matches releases above every bound of dom.
+    if (!dom_unbounded && !detail::has_upper_bound(branch))
+      return false;
+
+    // The first version that branch matches and dom does not is a candidate of either range.
+    const auto escapes = [&](const version<I1, I2, I3>& candidate) {
+      if (branch.contains(candidate, policy) && !dom.contains(candidate, policy))
+        return true;
+
+      // All releases with a patch above the stored type compare alike with every bound of both ranges.
+      if (candidate.patch() != (std::numeric_limits<I3>::max)() || !detail::contains_above_patch(branch, candidate.major(), candidate.minor()))
+        return false;
+      for (const auto& dom_branch : dom_branches) {
+        if (detail::contains_above_patch(dom_branch, candidate.major(), candidate.minor()))
+          return false;
+      }
+      return true;
+    };
+
+    if (escapes(version<I1, I2, I3>{I1{}, I2{}, I3{}}) || escapes(version<I1, I2, I3>{I1{}, I2{}, I3{}, "0"}) ||
+        detail::visit_branch_candidates<I1, I2, I3>(branch, escapes))
+      return false;
+    for (const auto& dom_branch : dom_branches) {
+      if (detail::visit_branch_candidates<I1, I2, I3>(dom_branch, escapes))
+        return false;
+    }
+  }
+  return true;
+}
+
+namespace detail {
+  // Bumps the last numeric identifier (any length) or appends .0: alpha.1.b gives alpha.2.b, alpha gives alpha.0.
   SEMVER_CONSTEXPR_CORE void increment_prerelease_tag(std::string& tag) {
     for (auto end = tag.size();;) {
       const auto dot_pos = tag.rfind('.', end - 1);

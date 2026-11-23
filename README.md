@@ -36,7 +36,7 @@ const auto diagnostic = semver::diagnose("v1.2");
 - Configurable unsigned component types (`version<>` uses `std::uint32_t`).
 - Compare versions and match ranges across different component types.
 - Wildcard, partial, comparator, tilde (`~`), caret (`^`), and hyphen (`1.2 - 2.3`) ranges. Combine constraints with spaces (AND) or `||` (OR).
-- Range matching, intersection checks, minimum-version queries, and range text output.
+- Range matching, intersection checks, minimum-version queries, `gtr`, `ltr`, `subset`, and range text output.
 - Parse diagnostics with the error position, reason, and hint (`diagnose`, `diagnose_range`). Exception messages show the input.
 - `from_chars`/`to_chars`, streams, `std::hash`, and optional `std::format` support.
 - Lenient `clean` and `coerce` for Git tags such as `v1.2.3` and partial versions such as `1.2`.

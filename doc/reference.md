@@ -474,6 +474,12 @@ ForwardIt max_satisfying(ForwardIt first, ForwardIt last, const range_set<...>& 
 std::optional<version<...>> min_version(const range_set<...>& range, prerelease_policy policy = prerelease_policy::exclude);
 
 bool intersects(const range_set<...>& lhs, const range_set<...>& rhs, prerelease_policy policy = prerelease_policy::exclude);
+
+bool gtr(const version<...>& value, const range_set<...>& range, prerelease_policy policy = prerelease_policy::exclude);
+
+bool ltr(const version<...>& value, const range_set<...>& range, prerelease_policy policy = prerelease_policy::exclude);
+
+bool subset(const range_set<...>& sub, const range_set<...>& dom, prerelease_policy policy = prerelease_policy::exclude);
 ```
 
 `satisfies` gives the same result as parsing the range into the version's component types and calling `contains`, and returns `false` on a parse error. Bounds must therefore fit the version's types: `satisfies(semver::version<std::uint8_t>{1, 2, 3}, "<256")` is `false` because `256` does not fit. Parse the range with `try_parse_range` into wider types to match such text. Without explicit types `diagnose_range` checks the text for `std::uint32_t` components, so call `diagnose_range<I1, I2, I3>` with the version's types to diagnose a `false` from `satisfies`. It checks the version while parsing, so it does not store the range. The whole text is validated on every call, including the branches after a matching one. To reuse a parsed range, call `range.contains(value, policy)`. `min_satisfying` and `max_satisfying` return `last` when no element matches.
@@ -481,6 +487,10 @@ bool intersects(const range_set<...>& lhs, const range_set<...>& rhs, prerelease
 `min_version` returns the lowest matching version that fits the range's component types, or `std::nullopt` if none does. For `range_set<std::uint8_t>`, `>1.2.255` has minimum `1.3.0`, while `>255.255.255` has no representable match.
 
 `intersects` checks whether two ranges share any version. Their component types may differ, and each range applies its own prerelease filter. The shared version need not fit the stored types: two `range_set<std::uint8_t>` values parsed from `>255.255.255` still intersect.
+
+`gtr` returns `true` if the range matches at least one version and `value` is greater than every version it matches. `ltr` is the same with less. A range that matches nothing gives `false` for both. Matched versions are those of `contains` with the given policy, including versions outside the stored types, as in `intersects`. Under the default policy `gtr(1.2.3-beta, ^1)` is `false`: `1.5.0` matches and is greater, although `1.2.3-beta` does not match.
+
+`subset` returns `true` if `dom` matches every version that `sub` matches, with the same policy for both. Their component types may differ. Versions outside the stored types count, as in `intersects`. A range that matches nothing is a subset of any range. Under the default policy `subset(<1, >=0.0.0)` is `true` because `<1` matches no prerelease, while with `prerelease_policy::include` it is `false`.
 
 ### Differences from node-semver
 
@@ -493,6 +503,8 @@ The range syntax resembles [node-semver](https://github.com/npm/node-semver), bu
 - A hyphen range accepts `=` before either complete end, as in `=1.2.3 - 2` and `1.2.3 - =2.3.4`. node-semver rejects `=` before a complete lower end. Under the default policy it also rejects `=` before a complete upper end without a prerelease tag.
 - OR branches keep their own prerelease rules: `~1.2.3-alpha || *` matches `1.2.3-alpha` by default. node-semver lets `*` absorb the other branches.
 - Release lower bounds are retained: `0 >=0.0.0-alpha` does not match `0.0.0-beta` by default. node-semver drops the `0.0.0` lower bound.
+- `gtr` and `ltr` compare with every matched version. node-semver `gtr` and `ltr` compare with one bound per side of each branch. They can return `true` for a range that matches nothing, as for `<0.0.0-0`, and `true` for both `gtr` and `ltr`, as for `1.2.3-beta` and `1.x` or for `1.0.0` and `~1.2.3 >=0.0.1`. They can also return `false` where this library returns `true`: for a branch that matches nothing, as in `gtr(3.0.0, ^1 || >=3 <3)`, for a prerelease below every matched version, as in `ltr(0.0.0-alpha, <1.0.0)`, and depending on comparator order, as in `gtr(2.0.0, 1.2.3 - 1.2.3)`.
+- `subset` checks every version that `sub` matches against all branches of `dom` together. node-semver requires each branch of `sub` to fit in a single branch of `dom`, so it gives `false` for `>=1 <3` and `>=1 <2 || >=2 <3`. It can also give `false` for a `sub` that matches nothing, as for `<0.0.0-0`, and gives `false` for `<1` and `>=0.0.0` under the default policy. It gives `true` for `1.2.3-0 1.x` and `1.2.3` under the default policy, although `1.2.3-0` matches the first range only.
 - `min_version` and `intersects` can differ from node-semver's corresponding queries. See the [comparison tool](../tools/npm-check/README.md#query-differences) for examples.
 
 Version functions with npm counterparts also differ:

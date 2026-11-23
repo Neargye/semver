@@ -22,6 +22,9 @@ static_assert([] {
 static_assert(min_version(*try_parse_range(">1.2.3-alpha")) == version<>{1, 2, 3, "alpha.0"});
 static_assert(satisfies(version<>{1, 2, 3, "rc.1"}, ">=1.2.3-alpha.2 <2"));
 static_assert(intersects(*try_parse_range("^1"), *try_parse_range(">=1.5.0-rc.1 <1.6")));
+static_assert(gtr(version<>{2, 0, 0, "rc.1"}, *try_parse_range("^1 || <0.5")) && !gtr(version<>{1, 5, 0}, *try_parse_range("^1")));
+static_assert(ltr(version<>{1, 2, 3}, *try_parse_range(">=1.2.4-0 <2")) && !ltr(version<>{1, 2, 3}, *try_parse_range(">2 <1")));
+static_assert(subset(*try_parse_range("~1.2.3"), *try_parse_range("^1 || <0.5")) && !subset(*try_parse_range("^1"), *try_parse_range("~1.2.3")));
 static_assert(satisfies(version<>{1, 9, 0}, "^1.x.x >=1.x <2.* ~*") && !satisfies(version<>{0, 0, 0}, ">*"));
 static_assert(satisfies(version<>{1, 3, 0}, ">1.2 <=1.x =1") && !satisfies(version<>{1, 2, 9}, ">1.2"));
 static_assert(satisfies(version<>{2, 3, 9}, "1.2.3 - 2.3 || 5 - 6") && !satisfies(version<>{2, 4, 0}, "1.2.3 - 2.3"));
@@ -58,6 +61,10 @@ TEST_CASE("constexpr first use: ranges") {
   REQUIRE(left);
   REQUIRE(right);
   CHECK(intersects(*left, *right));
+  CHECK(gtr(version<>{2, 0, 0, "rc.1"}, *left));
+  CHECK(ltr(version<>{1, 2, 3}, *right));
+  CHECK_FALSE(subset(*right, *left));
+  CHECK(subset(*right, *left, prerelease_policy::include));
   CHECK(satisfies(version<>{1, 9, 0}, "^1.x.x >=1.x <2.* ~*"));
   CHECK_FALSE(satisfies(version<>{0, 0, 0}, ">*"));
   CHECK(satisfies(version<>{1, 3, 0}, ">1.2 <=1.x =1"));

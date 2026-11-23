@@ -75,9 +75,9 @@ Unsupported forms include:
 
 See [Differences from node-semver](reference.md#differences-from-node-semver) for forms and results that differ from npm.
 
-`min_version` returns the lowest matching version that fits the range's component types, or `std::nullopt` if none does. `intersects` checks whether a common version exists, even outside those types.
+`min_version` returns the lowest matching version that fits the range's component types, or `std::nullopt` if none does. `intersects` checks whether a common version exists, even outside those types. `gtr`, `ltr`, and `subset` count such versions too.
 
-`min_version` and `intersects` can be expensive for ranges with many constraints, OR branches, or long prereleases. Keep `SEMVER_MAX_INPUT_LENGTH` modest for untrusted input.
+`min_version`, `intersects`, `gtr`, `ltr`, and `subset` can be expensive for ranges with many constraints, OR branches, or long prereleases. Keep `SEMVER_MAX_INPUT_LENGTH` modest for untrusted input.
 
 `*`, `x`, and `X` match every release by default and every version with `prerelease_policy::include`. A default-constructed `range_set` contains nothing.
 
