@@ -21,34 +21,37 @@ int main() {
 }
 ```
 
-Invalid input reports where and why parsing fails, with a hint when one helps:
+Real-world input and errors:
 
 ```cpp
-const auto diagnostic = semver::diagnose("v1.2");
-// diagnostic.position == 0, message() is "invalid character", hint_message() is "try semver::coerce".
-// semver::from_string("v1.2") throws std::system_error, its what() starts with
-// semver: invalid version "v1.2" at 0: invalid character (try semver::coerce)
+const auto tag = semver::clean("v1.2.3\n");  // 1.2.3
+const auto partial = semver::coerce("1.2");  // 1.2.0
+const auto found = semver::coerce("refs/tags/v1.2.3", semver::coerce_mode::search); // 1.2.3
+
+const auto error = semver::diagnose("v1.2");
+// error.position == 0, error.message() is "invalid character",
+// error.hint_message() is "try semver::coerce"
 ```
 
 ## Features
 
-- SemVer 2.0.0 parsing and validation with configurable input limits.
-- Configurable unsigned component types (`version<>` uses `std::uint32_t`).
-- Compare versions and match ranges across different component types.
-- Wildcard, partial, comparator, tilde (`~`), caret (`^`), and hyphen (`1.2 - 2.3`) ranges. Combine constraints with spaces (AND) or `||` (OR).
-- Range matching, intersection checks, minimum-version queries, `gtr`, `ltr`, `subset`, and range text output.
-- Parse diagnostics with the error position, reason, and hint (`diagnose`, `diagnose_range`). Exception messages show the input.
-- `from_chars`/`to_chars`, streams, `std::hash`, and optional `std::format` support.
-- Lenient `clean` and `coerce` for Git tags such as `v1.2.3` and partial versions such as `1.2`.
-- Compile-time parsing where the compiler and standard library support it.
+- Strict SemVer 2.0.0 parsing with a configurable input limit, plus `clean` and `coerce` for tags and partial versions.
+- Error position, reason, and hint for invalid text (`diagnose`, `diagnose_range`).
+- Ranges: wildcards, comparators, `~`, `^`, and hyphens (`1.2 - 2.3`), joined with spaces (AND) and `||` (OR).
+- Range queries: `min_version`, `intersects`, `gtr`, `ltr`, `subset`, and range text output.
+- Unsigned component types of your choice. Versions of different types compare directly.
+- `from_chars` and `to_chars`, streams, `std::hash`, and `std::format` where available.
+- Compile-time use where the compiler and standard library support it.
 
 ## Documentation
 
-- [Reference](doc/reference.md)
-- [Limitations](doc/limitations.md)
-- [Migration](doc/migration.md) from 0.3.x, 1.0.0-rc, and 1.0.x
-- [Examples](example/)
-- [Changelog](CHANGELOG.md)
+| Document | Contents |
+| --- | --- |
+| [Reference](doc/reference.md) | the whole API with examples |
+| [Limitations](doc/limitations.md) | component types, input limit, exceptions, range grammar, `constexpr` support |
+| [Migration](doc/migration.md) | upgrading from 0.3.x, 1.0.0-rc, and 1.0.x |
+| [Examples](example/) | basic use, ranges, and [parse diagnostics](example/diagnostics_example.cpp) |
+| [Changelog](CHANGELOG.md) | changes in each release |
 
 ## Integration
 
@@ -57,14 +60,14 @@ Copy [`semver.hpp`](include/semver.hpp), or use a package manager:
 - **vcpkg:** `neargye-semver`
 - **Conan:** `neargye-semver/x.y.z`
 - **CPM:** `CPMAddPackage(GITHUB_REPOSITORY Neargye/semver GIT_TAG vx.y.z)`
-- **CMake package:**
+- **CMake package** (CMake 3.15 or newer):
 
   ```cmake
   find_package(semver CONFIG REQUIRED)
   target_link_libraries(your_target PRIVATE semver::semver)
   ```
 
-- **CMake subproject:** `add_subdirectory(semver)` or `FetchContent` provides the same `semver::semver` target.
+- **CMake subproject:** `add_subdirectory(semver)` or `FetchContent` gives the same `semver::semver` target.
 
   ```cmake
   include(FetchContent)
@@ -73,20 +76,26 @@ Copy [`semver.hpp`](include/semver.hpp), or use a package manager:
   target_link_libraries(your_target PRIVATE semver::semver)
   ```
 
-To install the package from a checkout, run `cmake -S . -B build` and then `cmake --install build --prefix <dir>`. The options `SEMVER_OPT_BUILD_TESTS`, `SEMVER_OPT_BUILD_EXAMPLES`, and `SEMVER_OPT_INSTALL` are on in a top-level build and off in a subproject.
+To install from a checkout:
 
-More examples are available in [`example/`](example/).
-See [`diagnostics_example.cpp`](example/diagnostics_example.cpp) for error positions and reuse of a parsed range.
+```sh
+cmake -S . -B build
+cmake --install build --prefix <dir>
+```
+
+The install step copies the header as it was at configure time. After editing `semver.hpp`, configure or build again before installing.
+
+`SEMVER_OPT_BUILD_TESTS`, `SEMVER_OPT_BUILD_EXAMPLES`, and `SEMVER_OPT_INSTALL` are `ON` in a top-level build and `OFF` in a subproject.
 
 ## Compiler compatibility
 
-semver requires C++17 or newer and supports:
+C++17 or newer with:
 
-- GCC >= 9
-- Clang/LLVM >= 9
-- Visual Studio >= 2019
-- Xcode >= 16
+- GCC 9 or newer
+- Clang 9 or newer
+- Visual Studio 2019 or newer
+- Xcode 16 or newer
 
-Compile-time use requires C++20 and depends on the standard library. See [`constexpr` support](doc/limitations.md#constexpr-support).
+Compile-time use needs C++20 and a capable standard library. See [`constexpr` support](doc/limitations.md#constexpr-support).
 
 ## [MIT License](LICENSE)
