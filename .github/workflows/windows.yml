@@ -79,8 +79,6 @@ jobs:
       if: ${{ matrix.config.compiler == 'msvc-2026' }}
       run: |
         $PSNativeCommandUseErrorActionPreference = $true
-        # Setting CMAKE_CXX_FLAGS replaces the default flags, so repeat them.
-        # Analyze our code, not the STL and Windows SDK from INCLUDE.
-        # C6262 flags large doctest cases and C28251 the replaced operator new in test code.
+        # CMAKE_CXX_FLAGS replaces the defaults, so repeat them. Skip external headers, C6262 (doctest), and C28251 (test new).
         cmake -S . -B build-analyze -A x64 "-DCMAKE_CXX_FLAGS=/DWIN32 /D_WINDOWS /GR /EHsc /analyze /external:env:INCLUDE /external:W0 /analyze:external- /wd6262 /wd28251"
         cmake --build build-analyze --parallel --config Release

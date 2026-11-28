@@ -194,8 +194,7 @@ TEST_CASE("satisfies checks the whole range without storing it") {
 }
 
 TEST_CASE("prerelease_policy") {
-  // Ranges exclude prereleases by default when no comparator targets a
-  // prerelease with the same M.m.p tuple.
+  // Without a comparator on the same M.m.p with a prerelease, prereleases are excluded.
   semver::range_set<> rs;
   REQUIRE(semver::parse(">=1.0.0 <2.0.0", rs));
 
@@ -693,8 +692,7 @@ TEST_CASE("gtr and ltr compare a version with every version a range admits") {
     std::string_view range;
     bool gtr_exclude, gtr_include, ltr_exclude, ltr_include;
   };
-  // Rows that differ from node-semver 7.8.5 are marked. node-semver outside() is exact only for non-empty ranges
-  // and versions that are not prereleases between admitted releases.
+  // Differences from node-semver 7.8.5 are marked. Its outside() is only a heuristic.
   constexpr row rows[] = {
     {"2.0.0", "^1", true, true, false, false},
     {"1.9.9", "^1", false, false, false, false},
@@ -932,9 +930,7 @@ TEST_CASE("range utility candidates agree with bounded exhaustive search") {
         CHECK(semver::subset(ranges[i], ranges[j], policy) == brute_subset);
       }
 
-      // gtr and ltr against the lowest and highest admitted versions. Versions up to 4.x.x stay below 6.6.6, so a
-      // range without an upper bound admits a version above each of them. Every second version keeps the run time
-      // close to the other checks.
+      // Versions stay below 6.6.6, so a range without an upper bound admits one above. Every second one, for speed.
       for (std::size_t k = 0; k < versions.size(); ++k) {
         const auto& version = versions[k];
         if (version.major() > 4)
@@ -1199,8 +1195,7 @@ TEST_CASE("range bounds own long prereleases after parsing and relocation") {
 }
 
 #if defined(__SIZEOF_INT128__)
-// Text forms are limited to 64-bit numbers also for a wider component type, so every answer equals the std::uint64_t one.
-// A template: strict GCC modes before 16 and the MSVC STL do not treat the type as unsigned, there the body is skipped.
+// Answers equal the std::uint64_t ones. A template: strict GCC before 16 and the MSVC STL skip the body.
 template <typename Wide>
 static void check_wide_component_type() {
   if constexpr (std::is_unsigned_v<Wide>) {

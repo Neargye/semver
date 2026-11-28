@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.1.0
+
+### Changed
+
+- `inc` can promote a prerelease to a release. A patch increment on `1.2.3-rc.1` now gives `1.2.3`.
+- `inc` now starts a new `rc` prerelease at `rc.0` and advances `rc.1` to `rc.2`. A tag change that would lower or repeat the version returns `std::nullopt`.
+- `diff` now reports the release level when a prerelease becomes stable. For `1.0.0-rc.1` to `1.0.0`, it returns `major`.
+- `compare_with_build` sorts numeric build identifiers by value, so `1.2.3+9` comes before `1.2.3+10`.
+- With `prerelease_policy::include`, `~1.2` now matches `1.2.0-alpha` and `^0.2.3` excludes `0.2.3-alpha`.
+- Minimum supported compilers are GCC 9, Clang 9, Visual Studio 2019, and Xcode 16.
+
+### Added
+
+- Ranges accept forms such as `1.2 - 2.3`, `^1.x`, and `>1.2`. Parsed ranges can also be printed.
+- `gtr` and `ltr` check whether a version lies above or below a range. `subset` checks whether one range is contained in another.
+- `diagnose` and `diagnose_range` show where parsing failed and why.
+- `coerce_mode::search` extracts versions from text such as `refs/tags/v1.2.3`.
+- `try_make` builds a version from components and returns `std::nullopt` instead of throwing.
+
+### Fixed
+
+- `intersects` detects overlaps beyond the largest version the component types can store.
+- Fixed compile-time version and range operations on GCC and Clang.
+
+See the [migration guide](doc/migration.md#upgrading-to-110) for upgrade examples and other compatibility changes.
+
 ## 1.0.1
 
 - Fixed compilation after Windows headers define the `min` and `max` macros ([#63](https://github.com/Neargye/semver/issues/63)).
@@ -12,19 +38,6 @@
 - Documented version ranges, increments, intersection checks, and minimum-version queries.
 - Dependency-free single header with the installable `semver::semver` CMake target.
 
-## Migration from `v0.3.1`
-
-- `version` changed from a fixed `std::uint16_t` structure with public fields and a predefined prerelease enum to `version<I1, I2, I3>` with accessors, arbitrary SemVer prerelease identifiers, and build metadata.
-- Replace member parsing and the `_version` literal with the free `parse`, `try_parse`, `try_parse_range`, `from_string`, `from_chars`, and `to_chars` APIs and the `_semver` literal where supported.
-- Replace `comparators_option`, `satisfies_option`, and `semver::range::satisfies()` with normal comparison operators or `compare()`, parsed `range_set::contains()`, text-based `satisfies()`, and `prerelease_policy`.
-
-## Migration from `v1.0.0-rc`
-
-- Component types must be unsigned; the defaults changed from `int` to `std::uint32_t`. Construction is checked, and versions with different component types compare and match ranges without narrowing.
-- Parsing now includes `try_parse`, `try_parse_range`, `from_string`, `from_chars`, `to_chars`, `clean`, and `coerce`. Parse result types convert to `bool` explicitly, and qualifier accessors return non-owning `std::string_view` values.
-- `version_compare_option` was replaced by `prerelease_policy::{exclude, include}` for range matching only. Normal comparison follows SemVer prerelease precedence and ignores build metadata; `compare_with_build()` adds an explicit deterministic metadata tie-break.
-- Range syntax now supports `*`/`x`/`X`, partial versions, `!=`, `~`, `^`, whitespace intersections, and `||`. Hyphen ranges are not supported.
-- Added `diff()` and `inc()` with the shared `version_change` enum, `min_satisfying()`, `max_satisfying()`, `min_version()`, `intersects()`, hashing, streams, and optional C++20 formatting.
-- CMake package metadata now reports `1.0.0`, requests C++17, uses same-major compatibility, and is architecture-independent.
+Upgrade steps from 0.3.x and 1.0.0-rc to 1.0.0 are in [doc/migration.md](doc/migration.md).
 
 Requires C++17. CMake integration requires CMake 3.15+.

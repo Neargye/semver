@@ -1,8 +1,10 @@
 # npm-check
 
-Differential check of `include/semver.hpp` against a pinned [node-semver](https://github.com/npm/node-semver) (`package.json`, `package-lock.json`). It compares range acceptance, matching with both prerelease policies, `min_version`, `intersects`, `gtr`, `ltr`, and `subset` on about 4 600 fixed and generated ranges. A second script, `versions.cjs`, compares the version functions.
+`check.cjs` compares the C++ range parser and matcher with the pinned [node-semver](https://github.com/npm/node-semver) package. It exercises about 4,600 fixed and generated ranges under both prerelease policies. It also checks `min_version`, `intersects`, `gtr`, `ltr`, and `subset` against candidate versions. `versions.cjs` checks version operations such as `diff` and `inc`.
 
-node-semver is an oracle for acceptance and matching where the two languages agree. Differences must follow the [documented semantics](../../doc/reference.md#differences-from-node-semver), otherwise the check exits with 1. Overflow exceptions require an unrepresentable bound. A range with `!=` is explained only if every `!=` precedes a complete version and node-semver accepts the range with `=` in their place. A rejected `^=` range is explained only if this library accepts it without that `=`. A range that node-semver accepts only with `includePrerelease`, such as `1 - =2.3.4`, is matched under that policy only. Matching uses node-semver per OR branch, adjusted for the documented `0.0.0` lower bound under the default policy. Query checks also search a bounded set of witnesses, so a passing run is not an exhaustive proof.
+For syntax and matching, node-semver supplies the expected result wherever the two libraries agree. An unexplained difference makes the check exit with status 1. Each permitted difference must satisfy its own condition. For example, an overflow requires a bound that cannot be represented, and a `!=` operand must be a complete version.
+
+Matching is checked per OR branch, accounting for the `0.0.0` lower bound under the default policy. A range that node-semver accepts only with `includePrerelease` is compared only under that policy. The [reference](../../doc/reference.md#differences-from-node-semver) lists the exceptions, and the [query examples](#query-differences) show how candidate versions are used.
 
 Requires Node.js 18 or newer and a C++17 compiler. From this directory:
 
@@ -19,9 +21,9 @@ Update the pinned version only together with a review of the new differences.
 
 ## Version functions
 
-`versions.cjs` sends about 470 000 queries for `compare`, `diff`, `compare_with_build`, `inc`, `clean`, and `coerce` in both modes, with `std::uint64_t` components. The inputs are fixed lists, generated versions and tags, and every string of up to five characters over a small alphabet.
+`versions.cjs` sends about 470,000 queries using `std::uint64_t` components. It checks `compare`, `diff`, `compare_with_build`, `inc`, `clean`, and both modes of `coerce`. Inputs include fixed examples, generated versions and tags, and every string of up to five characters over a small alphabet.
 
-The check has two layers. Every answer must equal a model of the [documented behavior](../../doc/reference.md) that the script computes with exact integers. Every difference between that model and node-semver must then have one of the documented causes, such as a tag with `major`, a result that would not be greater than the input, numbers above 2^53 - 1, kept build metadata, or the stricter prefix and suffix rules of `clean` and `coerce`. The script prints the number of differences per cause. It exits with 1 on an answer outside the model, on a difference without a cause, and on a cause that explains nothing.
+Each C++ answer must match a model of the [documented behavior](../../doc/reference.md) that uses exact integers. The script then compares the model with node-semver and counts differences by cause. It exits with status 1 if a C++ answer disagrees with the model, a difference has no documented cause, or a documented cause has no example in the run.
 
 ## Negative controls
 

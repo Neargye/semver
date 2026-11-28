@@ -40,8 +40,7 @@ elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     set(OPTIONS -Wall -Wextra -Wundef -pedantic-errors -Werror)
 endif()
 
-# The doctest runner is compiled once and shared by every doctest target.
-# It does not include semver.hpp, so mixing standards across targets does not mix semver configurations.
+# One shared doctest runner. It does not include semver.hpp, so targets do not mix semver configurations.
 function(make_test_main target)
     add_library(${target} OBJECT test.cpp)
     target_compile_definitions(${target} PUBLIC DOCTEST_CONFIG_USE_STD_HEADERS ${ARGN})
@@ -52,7 +51,6 @@ endfunction()
 
 make_test_main(${PROJECT_NAME}-test-main)
 
-# Shared setup of a test executable: warnings, the semver target, and a pinned standard.
 # std is a CXX_STANDARD value, or empty when the caller passes the standard flag itself.
 function(setup_test_target target std)
     target_compile_options(${target} PRIVATE ${OPTIONS})
@@ -137,14 +135,12 @@ make_test(${PROJECT_NAME}-oracle-cpp17.t 17 SOURCES test_oracle.cpp)
 add_executable(${PROJECT_NAME}-allocation-failure.t test_allocation_failure.cpp)
 setup_test_target(${PROJECT_NAME}-allocation-failure.t 17)
 if(SEMVER_MSVC_FRONTEND)
-    # Debug string proxies allocate inside noexcept STL constructors. Injecting failure there
-    # terminates even without semver; isolate buffer failures without changing the other tests.
+    # Debug string proxies allocate inside noexcept STL constructors, so injected failures would terminate.
     target_compile_definitions(${PROJECT_NAME}-allocation-failure.t PRIVATE _ITERATOR_DEBUG_LEVEL=0)
 endif()
 add_test(NAME ${PROJECT_NAME}-allocation-failure.t COMMAND ${PROJECT_NAME}-allocation-failure.t)
 
-# Error reporting without exceptions: the default std::abort() path, a SEMVER_THROW(msg) handler, and
-# SEMVER_NOEXCEPTION with exceptions enabled. With exceptions enabled, a SEMVER_THROW(msg) handler may throw its own type.
+# Without exceptions: std::abort() and a SEMVER_THROW(msg) handler. With exceptions, the handler may throw.
 if(SEMVER_MSVC_FRONTEND)
     set(NO_EXCEPTIONS_OPTIONS /EHs-c- /D_HAS_EXCEPTIONS=0)
 else()

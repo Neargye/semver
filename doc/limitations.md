@@ -5,7 +5,7 @@
 `version<I1, I2, I3>` and `range_set<I1, I2, I3>` take unsigned integer types. The default is `std::uint32_t`.
 
 - Not supported: `bool` and `const` or `volatile` types. Character types such as `char16_t` compile, as in 1.0.x, but are outside the supported interface.
-- `major`, `minor`, and `patch` in text are limited to 64 bits, even with a wider component type. Numeric prerelease and build identifiers can be any length.
+- The parser reads `major`, `minor`, and `patch` as unsigned values of up to 64 bits, even with a wider component type. Numeric prerelease and build identifiers can use any number of digits within the input length limit.
 - Use a wider type when a component or a range bound can exceed `UINT32_MAX`.
 
 Out-of-range values:
@@ -13,7 +13,8 @@ Out-of-range values:
 | Operation | Result |
 | --- | --- |
 | constructor | throws `std::out_of_range` |
-| `try_make`, `parse`, `try_parse` | `std::nullopt` or an error code |
+| `try_make`, `try_parse` | `std::nullopt` |
+| `parse` | `std::errc::result_out_of_range` |
 | `bump_major`, `bump_minor`, `bump_patch` | throws `std::overflow_error` |
 | `inc` | `std::nullopt` |
 
@@ -30,7 +31,7 @@ Range bounds must fit the `range_set` types, including bounds generated from sho
 `SEMVER_MAX_INPUT_LENGTH` limits parser input. The default is 512 bytes.
 
 - The limit covers the whole input, including prefixes and whitespace. Longer input is rejected before parsing.
-- For `from_chars` it covers `[first, last)`, even when the version is a short prefix. Pass `last` no further than `first + semver::max_input_length` when the version starts a longer buffer.
+- For `from_chars`, the limit covers the entire `[first, last)` buffer, even when the version occupies only the first few bytes. If a larger buffer contains a delimited version field, pass the bounds of that field.
 - It must be a positive integer constant expression that fits `std::size_t`. Zero, a negative value, or a value that does not fit fails to compile.
 - The configured value is `semver::max_input_length`.
 - The limit applies only to parsing. A version built with a constructor, `try_make`, or `inc` can be longer, and so can range text. Such text does not parse back.
@@ -63,13 +64,15 @@ By default these operations throw:
 | `_semver` literal | `std::invalid_argument` | any parse error, including a component that does not fit `std::uint32_t`. `what()` shows the literal, position, and reason |
 | `bump_major`, `bump_minor`, `bump_patch` | `std::overflow_error` | the bumped component would overflow |
 
-The result-returning API never throws for invalid input and never calls `SEMVER_THROW`: `parse`, `try_parse`, `from_chars`, `valid`, `diagnose`, `satisfies`, `clean`, `coerce`, `inc`, `try_make`, and the range queries. Allocation failures follow the rules of the standard library.
+To handle invalid input without exceptions, use `parse` for an error code, `try_parse` or `try_parse_range` for an optional result, and `diagnose` or `diagnose_range` for the reason. These and all other functions that return a result never throw for invalid input and never call `SEMVER_THROW`: `from_chars`, `valid`, `satisfies`, `clean`, `coerce`, `inc`, `try_make`, and the range queries.
+
+Operations that allocate can still throw. In MSVC iterator-debug builds, allocation failure in a `noexcept` container constructor calls `std::terminate`.
 
 ### Builds without exceptions
 
 With `-fno-exceptions`, MSVC `/EHs-c-`, `cl` without an `/EH` option, or `SEMVER_NOEXCEPTION` defined, these errors call `std::abort()`.
 
-To use your own handler instead, define `SEMVER_THROW(msg)` before including the header, directly or in the configuration header. It replaces every `throw`, with or without exception support.
+To use your own handler, define `SEMVER_THROW(msg)` before including `semver.hpp`, either directly or in the configuration header. The library calls it for the errors listed above, even when compiler exceptions are enabled.
 
 ```cpp
 // my_semver_config.hpp
@@ -79,8 +82,8 @@ To use your own handler instead, define `SEMVER_THROW(msg)` before including the
 
 The handler contract:
 
-- It must not return. Otherwise the caller continues with an invalid value: `from_string("1.2")` gives `0.1.0`, and `version<std::uint8_t>{300, 2, 3}` gives `44.2.3`.
-- It expands inside `constexpr` functions, so make it a single call to a `[[noreturn]]` function.
+- The handler must never return. Otherwise the caller continues with an invalid value: `from_string("1.2")` gives `0.1.0`, and `version<std::uint8_t>{300, 2, 3}` gives `44.2.3`.
+- Use a single call to a `[[noreturn]]` function so the macro can appear inside `constexpr` functions.
 - `msg` is a fixed string literal such as `semver: invalid version`, without the input. Call `diagnose` or `diagnose_range` for the position and reason.
 
 ## Range grammar
@@ -94,7 +97,7 @@ Common reasons for rejection:
 | Every input and every `\|\|` branch needs a term | empty text, whitespace only, `\|\|`, `>=1 \|\|`, `\|\| >=1` |
 | Use a supported operator and prefix | `==1`, `^=1`, `~>=1`, `> =1`, `V1.2.3`, `vv1.2.3`, `v=1.2.3`, `vx` |
 | Separate terms with whitespace, write decimals without leading zeros | `1, 2`, `01.2.3` |
-| A hyphen range fills a whole branch, has whitespace on both sides, and allows only `=` on an end | `1 -2`, `~1 - 2`, `1 - 2 <3`, `>=1 2 - 3` |
+| A hyphen range occupies a whole branch. Put whitespace on both sides of the hyphen. Only `=` may prefix an endpoint as an operator | `1 -2`, `~1 - 2`, `1 - 2 <3`, `>=1 2 - 3` |
 | Qualifiers need a complete version, build metadata appears once | `1.2-alpha`, `1.2+build`, `1.x+build`, `1.2.3+b+c`, `1.2.3 +b` |
 | Only wildcards follow a wildcard | `1.x.3`, `~1.x.3`, `1.x.x-alpha` |
 | `!=` needs a complete version | `!=1.2`, `!=*` |

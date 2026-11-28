@@ -180,8 +180,7 @@ TEST_CASE("parse") {
   }
 
   SUBCASE("alphanumeric prerelease with embedded digits") {
-    // Regression: identifiers like "PullRequest0434" (letter-then-digit) must
-    // NOT be rejected as leading-zero numeric identifiers (spec §9).
+    // "PullRequest0434" is not a numeric identifier with a leading zero (spec §9).
     semver::version v;
     REQUIRE(parse("0.16.411-PullRequest0434.25+45cf6d2", v));
     REQUIRE(v.major() == 0);
@@ -447,10 +446,6 @@ TEST_CASE("validate_prerelease_tag contract via parse") {
 }
 
 TEST_CASE("prerelease precedence from semver spec §11") {
-  // §11.4: numeric-only identifiers compared as integers; alphanumeric compared
-  // lexically; numeric always has lower precedence than alphanumeric;
-  // more fields > fewer fields when the prefix is equal.
-
   SUBCASE("numeric identifiers compared as integers, not strings") {
     // Numeric identifiers compare by value, not lexicographically.
     semver::version v9, v10;
@@ -909,8 +904,7 @@ TEST_CASE("from_string") {
     CHECK(starts(what_of([] { return semver::from_string("1.2.3-"); }), "semver: invalid version \"1.2.3-\" at 6: empty prerelease or build identifier:"));
     // No hint: coerce would drop the prerelease that whitespace follows.
     CHECK(starts(what_of([] { return semver::from_string("1.2-rc "); }), "semver: invalid version \"1.2-rc \" at 3: invalid character:"));
-    // Quotes, backslashes, control characters, and bytes outside ASCII are escaped.
-    // Outside the macro: MSVC 19.29 misreads a raw string literal in a macro argument.
+    // Escaped input. Outside the macro: MSVC 19.29 misreads a raw string literal in a macro argument.
     const std::string escaped = R"(semver: invalid version "1.2.3-\"\\\x0a\x7f\xc3" at 6:)";
     CHECK(starts(what_of([] { return semver::from_string("1.2.3-\"\\\n\x7f\xc3"); }), escaped));
     // At most 64 bytes of the input are shown.
@@ -1120,7 +1114,7 @@ TEST_CASE("parse() leaves output unchanged on failure") {
   }
 
   SUBCASE("default-constructed version (0.1.0) unchanged after failure") {
-    version<> v; // 0.1.0 per default constructor
+    version<> v;
     REQUIRE_FALSE(parse("", v));
     REQUIRE(v.major() == 0);
     REQUIRE(v.minor() == 1);

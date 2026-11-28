@@ -51,8 +51,7 @@ int main() {
     std::cerr << e.what() << '\n'; // semver: invalid version "01.2.3" at 1: leading zero ... (try semver::coerce): ...
   }
 
-  // Validate once to distinguish invalid syntax from a version that does not match.
-  // Reuse the parsed range instead of reparsing it for every version via satisfies.
+  // Parse once: invalid syntax differs from no match, and satisfies would reparse for every version.
   constexpr std::string_view range_text = ">=1.0.0 <2.0.0";
   if (const auto result = semver::parse(range_text, range); !result) {
     print_error(range_text, result);

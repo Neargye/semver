@@ -2,9 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2018 - 2026 Daniil Goncharov <neargye@gmail.com>.
 
-// Error reporting without exceptions. SEMVER_TEST_THROW_HOOK installs a SEMVER_THROW(msg) handler, otherwise errors
-// reach the default std::abort() path. The error at the end must take exactly that path: an exception, a return, or
-// the other path fails. SEMVER_TEST_THROWING_HOOK is built with exceptions: its handler throws its own type.
+// The final error must take exactly the selected path: std::abort(), a hook that aborts, or a throwing hook.
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>

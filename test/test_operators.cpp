@@ -410,7 +410,7 @@ TEST_CASE("std::set deduplication") {
   s.insert(v3);
   REQUIRE(s.size() == 2);
 
-  s.insert(v4); // treated as equal to v1 → not inserted
+  s.insert(v4);
   REQUIRE(s.size() == 2);
 }
 TEST_CASE("is_prerelease and has_build_metadata") {
@@ -765,8 +765,7 @@ TEST_CASE("prerelease precedence at every identifier position") {
 }
 
 TEST_CASE("prerelease tag comparison correctness") {
-  // Parsed versions: the parser guarantees no leading zeros in numeric identifiers.
-  // These must compare correctly regardless of string length.
+  // The parser rejects leading zeros, so numeric identifiers of any length compare by size first.
   SUBCASE("numeric identifiers compared by value, not length") {
     // "9" vs "10": 9 < 10, i.e. shorter string is numerically less
     const auto v9  = from_string("1.0.0-9");

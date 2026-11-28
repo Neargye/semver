@@ -82,7 +82,7 @@ void exercise(const char* name, Make make, Operation operation, Unchanged unchan
         require(threw, name, "bad_alloc was not propagated");
         require(observed == failure + 1, name, "wrong allocation failed");
         require(unchanged(output), name, "output changed after bad_alloc");
-        // At most one tag of the output keeps capacity reserved before the failure. Leaks are checked after it is destroyed.
+        // One tag may retain its allocation until output is destroyed.
         require(live_count <= 1, name, "failed parse leaked temporary storage");
       }
     }
@@ -130,7 +130,7 @@ int main() {
   const std::string tag(80, 'a');
   const std::string meta(80, 'b');
   const std::string text = "1.2.3-" + tag + "+" + meta;
-  // Short sentinel tags: parsing must allocate, so every allocation failure is exercised.
+  // Both replacement tags outgrow the sentinel's strings.
   const semver::version<> sentinel{7, 8, 9, "s", "k"};
   const auto original = sentinel.to_string();
   const auto make_version = [&] { return sentinel; };
@@ -147,7 +147,6 @@ int main() {
   exercise("from_chars prefix recovery", make_version,
     [&](auto& v) { return semver::from_chars(malformed.data(), malformed.data() + malformed.size(), v); }, unchanged_version,
     [&](auto result, const auto& v) { return result && result.ptr == malformed.data() + text.size() && v.to_string() == text; });
-  // Rejection and validation happen before any tag is copied.
   current_case = "parse invalid suffix";
   {
     auto v = make_version();
@@ -158,8 +157,7 @@ int main() {
     require(calls == 0, current_case, "rejected input allocated");
     require(result.ec == std::errc::invalid_argument && result.ptr == malformed.data() + malformed.size() && unchanged_version(v), current_case, "wrong result");
   }
-  // Reparsing into tags with enough capacity does not allocate. This also checks that assign within capacity does not
-  // reallocate, which keeps parse transactional when a reserve throws.
+  // The unshared tag strings have enough capacity for both new values.
   current_case = "reparse into reserved tags";
   {
     semver::version<> v{7, 8, 9, meta, tag};
@@ -210,7 +208,7 @@ int main() {
       return result && result.ptr == input.data() + input.size() && !rs.contains(sentinel) &&
         rs.contains(witnesses[1]) && !rs.contains(witnesses[2]) && rs.contains(witnesses[3]) && rs.contains(witnesses[5]);
     });
-  // satisfies streams the range: no allocation, also for long prerelease bounds and after a matching branch.
+  // A later invalid branch must still reject an earlier match without allocating.
   current_case = "satisfies";
   {
     const auto long_pre = semver::from_string("1.2.3-" + tag);

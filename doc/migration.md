@@ -1,14 +1,14 @@
 # Migration
 
-Find your current release and apply every section newer than it, oldest first. For example, from 0.3.1 apply [1.0.0 from 0.3.x](#upgrading-to-100-from-03x) and then [1.1.0](#upgrading-to-110). Only changes that need action or can change results are listed. See the [changelog](../CHANGELOG.md) for additions.
+If you use 1.0.0 or 1.0.1, start with [1.1.0](#upgrading-to-110). For an older release, first follow the guide for [0.3.x](#upgrading-to-100-from-03x) or [1.0.0-rc](#upgrading-to-100-from-100-rc). The [changelog](../CHANGELOG.md) lists new features.
 
 ## Upgrading to 1.1.0
 
-From 1.0.0 or 1.0.1. Minimum versions: C++17, GCC 9, Clang 9, Visual Studio 2019, Xcode 16, CMake 3.15 (1.0.x documented GCC 7, Clang 6, and Apple Clang 10).
+The library requires C++17. The minimum supported toolchains are now GCC 9, Clang 9, Visual Studio 2019, and Xcode 16 (1.0.x documented GCC 7, Clang 6, and Apple Clang 10). CMake integration requires CMake 3.15 or newer.
 
 ### Changed results
 
-`inc`, `diff`, and `compare_with_build` now follow node-semver, except that `inc` never returns a version that is not greater than its input.
+These examples show how prerelease increments, release classification, and build ordering changed. They follow node-semver 7.8.5 in common cases. A successful `inc` always produces a higher version. See the [reference](reference.md#differences-from-node-semver) for differences.
 
 | Call | 1.0.x | 1.1.0 |
 | --- | --- | --- |
@@ -27,14 +27,14 @@ From 1.0.0 or 1.0.1. Minimum versions: C++17, GCC 9, Clang 9, Visual Studio 2019
 
 What to check:
 
-- **`inc` with a tag.** Callers that expect a value or an exact string. A tag that would lower or repeat the version gives `std::nullopt`.
-- **`inc` with `major`, `minor`, or `patch`.** A prerelease is released when its components below the requested one are zero. Other versions are bumped as before. To always bump, call `bump_major`, `bump_minor`, or `bump_patch`. They throw `std::overflow_error` where `inc` returns `std::nullopt`.
+- **`inc` with a tag.** Update expected version strings and handle `std::nullopt` when a tag would lower or repeat the version.
+- **`inc` with `major`, `minor`, or `patch`.** On a prerelease, `patch` drops the tag. `minor` does the same when patch is zero, and `major` when both minor and patch are zero. To always increment the component, use `bump_major`, `bump_minor`, or `bump_patch`. On overflow these throw `std::overflow_error`.
 - **`diff`.** `prerelease` now means two prereleases of the same version. An `X.0.0` prerelease followed by any newer release gives `major`. Update code that tests for `prerelease` or infers the change from the core.
 - **`compare_with_build`.** Numeric build identifiers compare by value and sort before alphanumeric ones. Re-sort stored lists. Precedence and the result for identical metadata are unchanged.
 
 ### Ranges
 
-- **More text parses.** Hyphen ranges (`1.2 - 2`, also with `=` on an end), `~>` and `~=`, partial `>`, `<=`, and `=` operands (`>1.2`), wildcard operands (`^1.x`, `>=*`, `1.x.x`), a leading `v` (`v1.2.3`), and build metadata on a complete version (`>=1.2.3+build`). Revisit validation that relied on their rejection. See [range syntax](reference.md#ranges).
+- **More range forms are valid.** If you use range parsing to validate configuration, it now accepts inputs such as `1.2 - 2`, `>1.2`, `^1.x`, and `>=v1.2.3+build`. See the [range syntax](reference.md#syntax) for the full list.
 - **Previously valid ranges** keep their `satisfies`, `contains`, `min_satisfying`, `max_satisfying`, and `min_version` results, except for the bounds below.
 - **Caret and tilde with `prerelease_policy::include`** start at `-0` only when components are omitted, as in node-semver 7.8.5. The default policy is unchanged.
 
@@ -54,7 +54,7 @@ What to check:
 - **Whitespace.** `clean` trims all outer ASCII whitespace and `coerce` skips all leading ASCII whitespace, not only spaces. `clean("v1.2.3\n")` now gives `1.2.3` instead of `std::nullopt`. Input that parsed before gives the same result.
 - **Builds without exceptions.** MSVC with `/EHs-c-`, or `cl` without an `/EH` option, used to throw anyway. Errors now call `std::abort()` unless `SEMVER_THROW(msg)` is defined. A `SEMVER_THROW` or `SEMVER_NOEXCEPTION` left over from 0.3.x was ignored by 1.0.x and takes effect again. See [Exceptions](limitations.md#exceptions).
 - **The `_semver` literal** is `constexpr` instead of `consteval` and exists in every mode. An invalid literal at run time now throws `std::invalid_argument`. In constant evaluation, such as `static_assert`, it is still a compile error.
-- **Exception messages** have new text. Compare `code()` or call `diagnose` instead of matching `what()`.
+- **Exception messages** have changed. For `from_string`, compare the `std::system_error` code. For a parse position and reason, call `diagnose` or `diagnose_range`.
 - **`std::hash`** values change on the MSVC standard library for components narrower than 64 bits. Recompute stored hashes.
 
 ### Compile errors
@@ -140,4 +140,4 @@ These compile but can change results. Review stored versions, range strings from
 
 ## Parsing user input
 
-Strict parsing rejects `v1.2.3`, `1.2`, and tags such as `refs/tags/v1.2.3`. Instead of trimming input by hand, use `clean` or `coerce` (see [Cleaning and coercion](reference.md#cleaning-and-coercion)), and `try_parse_range` with `diagnose_range` for range text.
+Use `clean` for tags such as `v1.2.3`, `coerce` for partial versions such as `1.2`, and `coerce` with `coerce_mode::search` for text such as `refs/tags/v1.2.3`. For a range, use `try_parse_range` and call `diagnose_range` if it fails. See [cleaning and coercion](reference.md#cleaning-and-coercion).

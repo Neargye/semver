@@ -1,10 +1,6 @@
-// Differential check of include/semver.hpp against the pinned node-semver package.
-// Compares range acceptance, matching for both prerelease policies, min_version, intersects, gtr, ltr, and subset.
-// Unexplained differences fail the check, and so does a query answer that a brute-force witness disproves.
-// See README.md and doc/reference.md for the supported differences.
-//
+// Differential range check against the pinned node-semver, see README.md.
 // Usage: node check.cjs [--probe <path>] [--baseline <path>] [--out <file>] [--seed <n>] [--mutate <file>]
-// --mutate replaces probe answers ({"<query>": "<answer>"}), for the negative controls in negative.cjs.
+// --mutate replaces probe answers ({"<query>": "<answer>"}), for negative.cjs.
 'use strict';
 const fs = require('fs');
 const cp = require('child_process');
@@ -40,7 +36,7 @@ if (installed !== pinned) {
   process.exit(2);
 }
 
-// Queries and answers go through files: large piped input or output can come back truncated on Windows.
+// Files avoid truncated pipe I/O on Windows.
 function runProbe(executable, lines) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'npm-check-probe-'));
   try {
@@ -59,7 +55,8 @@ function runProbe(executable, lines) {
     if (run.error || run.status !== 0)
       throw new Error(`probe ${executable} failed (seed ${seed}): ${run.error || run.status} ${run.stderr || ''}`);
     const out = fs.readFileSync(outPath, 'utf8').split(/\r?\n/);
-    out.pop();
+    if (out.pop() !== '')
+      throw new Error(`incomplete last row from ${executable} (seed ${seed})`);
     if (out.length !== lines.length)
       throw new Error(`probe ${executable} returned ${out.length} rows for ${lines.length} queries (seed ${seed})`);
     return out;
@@ -67,6 +64,16 @@ function runProbe(executable, lines) {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }
+
+const twoFlags = /^[01]\t[01]$/;
+const answerFormat = {
+  V: /^-?\d+$/,
+  M: twoFlags,
+  N: /^[^\t\r\n]+\t[^\t\r\n]+$/,
+  I: twoFlags,
+  G: /^[01](?:\t[01]){3}$/,
+  S: twoFlags,
+};
 
 function probe(lines) {
   if (lines.length === 0)
@@ -91,7 +98,12 @@ function probe(lines) {
     }
     baselineRows += lines.length;
   }
-  return out.map((l) => l.split('\t'));
+  return out.map((row, i) => {
+    const query = lines[i];
+    if (!answerFormat[query[0]].test(row))
+      throw new Error(`invalid probe response for ${JSON.stringify(query)}: ${JSON.stringify(row)} (seed ${seed})`);
+    return row.split('\t');
+  });
 }
 
 let state = seed;
@@ -171,14 +183,12 @@ const ranges = [...new Set([...singles, ...edge, ...acceptedExtensions, ...gener
 
 // Known causes are documented in README.md and doc/reference.md.
 const OUT_OF_RANGE = 34;
-// != is an extension only as a comparator with a complete version. The range with = in place of every != must be
-// one that node-semver accepts, so a partial operand or another rejected form next to != stays unexplained.
+// Explained only if node-semver accepts the range with = in place of every !=.
 const withoutNotEqual = (r) => {
   const plain = r.replace(/(^|\s|\|\|)!=(?=\s*v?\d+\.\d+\.\d+(?![.\d]))/g, '$1=');
   return plain !== r && !plain.includes('!=') ? plain : null;
 };
-// node-semver reads ^=1.2.3 as ^1.2.3 and this library rejects it. The rejection is explained only if this library
-// accepts the range without that = (caretEc is its error code there) and node-semver reads both texts alike.
+// ^=1.2.3 is explained only if this library and node-semver both read the range without that = alike.
 const withoutCaretEquals = (r) => r.replace(/(^|\s|\|\|)\^=/g, '$1^');
 function acceptanceCause(r, ourEc, npmAccepts, caretEc) {
   if (!npmAccepts) {
@@ -188,8 +198,7 @@ function acceptanceCause(r, ourEc, npmAccepts, caretEc) {
     return /(^|\|\|)\s*=\s*v?\d+\.\d+\.\d+\S*\s+-\s|\s-\s+=\s*v?\d+\.\d+\.\d+(?![-.\d])/.test(r) ? '= before a complete hyphen end' : null;
   }
   if (ourEc === OUT_OF_RANGE) {
-    // Include shorthand-generated bounds, not just the components written in the input. Check each || branch
-    // separately: npm collapses a set with a * branch to *, which hides an overflowing bound in another branch.
+    // Check shorthand bounds per || branch: npm collapses a set with a * branch to *.
     const overflow = r.split('||').some((text) => new npm.Range(text).set.some((branch) => branch.some(({ semver: v }) =>
       [v.major, v.minor, v.patch].some((component) => component > 0xffffffff))));
     return overflow ? 'bound does not fit the component type' : null;
@@ -228,9 +237,7 @@ const comparatorsOf = (b) => b.trim().split(/\s+/).reduce((acc, t) => {
 }, []);
 // A full wildcard operand, alone or after an operator that keeps it a wildcard. >* and <* are not wildcards: they match nothing on both sides.
 const isWildcard = (c) => /^(>=|<=|=|~|\^)?[*xX](\.[*xX]){0,2}$/.test(c);
-// node-semver removes a >=0.0.0 lower bound under the default policy, also from expansions such as 0, 0.x, ^0.0, and ~0.
-// This library keeps it, so a 0.0.0 prerelease fails such a branch.
-// A hyphen range keeps its lower end as a >= bound.
+// node-semver drops a >=0.0.0 lower bound under the default policy (not from a hyphen range), this library keeps it.
 const lowerBoundsOf = (b) => {
   const h = hyphenOf(b);
   return h ? (isWildcard(h[1]) ? [] : ['>=' + h[1]]) : comparatorsOf(b);
@@ -245,9 +252,7 @@ const isZeroPrerelease = (v) => {
   const p = npm.parse(v);
   return p.major === 0 && p.minor === 0 && p.patch === 0 && p.prerelease.length > 0;
 };
-// Expected answer of this library: node-semver per || branch (node-semver lets a * branch absorb the others),
-// adjusted by the documented 0.0.0 lower bound under the default policy. A difference is explained only if this
-// library gives that answer.
+// Expected answer: node-semver per || branch, adjusted by the 0.0.0 lower bound under the default policy.
 const expectedBranches = [new Map(), new Map()];
 function expectedMatch(r, v, include) {
   const cache = expectedBranches[include ? 1 : 0];
@@ -313,9 +318,7 @@ pairs.forEach(([r, v], i) => {
   }
 });
 
-// node-semver is not an oracle for the queries below, and it can be wrong in the same way as this library. Every
-// answer is therefore checked, not only the differences: against brute-force witnesses from a dense universe around
-// every bound, under this library's matcher and under the expected one.
+// Both implementations can agree on a wrong answer. Check each query against witnesses near the bounds.
 function universe(a, b) {
   const cores = new Set(['0.0.0']);
   for (const m of `${a} ${b}`.matchAll(/(\d+)(?:\.(\d+))?(?:\.(\d+))?/g)) {
@@ -327,8 +330,7 @@ function universe(a, b) {
   for (const c of cores)
     for (const p of ['', '-0', '-0.0', '-alpha', '-alpha.0', '-alpha.1', '-alpha.2', '-beta', '-rc.1', '-rc.2'])
       vs.push(c + p);
-  // Prerelease bounds of the ranges themselves and the versions right after them: an overlap can be a single
-  // prerelease such as 1.2.3-rev1 that the fixed tags above do not reach.
+  // Bound prereleases and their successors: an overlap can be a single version such as 1.2.3-rev1.
   for (const m of `${a} ${b}`.matchAll(/(\d+\.\d+\.\d+)-([0-9A-Za-z.-]+)/g))
     for (const v of [`${m[1]}-${m[2]}`, `${m[1]}-${m[2]}.0`])
       if (npm.valid(v) && !vs.includes(v))
@@ -339,8 +341,7 @@ const FAR = '9007199254740991.0.0';
 // The probe parses std::uint32_t components. Versions above them use the node-semver model on both sides.
 const fits = (x) => { const p = npm.parse(x); return [p.major, p.minor, p.patch].every((c) => c <= 0xffffffff); };
 
-// 3. min_version: the answer must be in the range, and no matched version of the universe may be lower.
-// The answer rows are large. The block lets them be collected before the next section.
+// 3. min_version is in the range and no matched version is lower. The block frees the large answer rows.
 {
   const mins = probe(common.map((r) => 'N\t' + r));
   const minAnswers = common.map((r, i) => [false, true].map((include) => {
@@ -378,9 +379,7 @@ const fits = (x) => { const p = npm.parse(x); return [p.major, p.minor, p.patch]
   });
 }
 
-// 4. intersects: the answer must be true exactly when the universe around the bounds of both ranges, plus one
-// version far above them, has a common version.
-// The fixed pairs are the targets of negative controls. node-semver is wrong for the second and the third one.
+// 4. intersects agrees with the universe around both bounds. Fixed pairs are targets of negative controls.
 const iPairs = [['~1.2', '>=2.0.0'], ['<=0.0.0-0', '<1.0.0'], ['1.2.3-alpha', '^1.2.3-alpha']];
 for (let i = 0; i < 3000; i++)
   iPairs.push([pick(common), pick(common)]);
@@ -423,13 +422,11 @@ for (let i = 0; i < 3000; i++)
   });
 }
 
-// 5. gtr and ltr. node-semver outside() is a heuristic, so each answer is checked against all matched versions of a
-// dense universe around the bounds and the version, plus one far above them, under both matchers.
+// 5. gtr and ltr: outside() is a heuristic, so check against all matched versions of a dense universe.
 const oPairs = [['^1', '1.2.3-beta'], ['<0.0.0-0', '0.0.0'], ['1.2.3 - 1.2.3', '2.0.0'], ['<1.0.0', '0.0.0-alpha']];
 for (let i = 0; i < 3000; i++)
   oPairs.push([pick(common), pick(versions)]);
 const outside = probe(oPairs.map(([r, v]) => `G\t${r}\t${v}`));
-// Every answer is checked, not only the differences: node-semver can be wrong in the same way.
 const outsideUniverse = oPairs.map(([r, v]) => [...universe(r, v), FAR]);
 const outsideRows = probe(oPairs.flatMap(([r], k) => outsideUniverse[k].filter(fits).map((x) => `M\t${r}\t${x}`)));
 let outsideRow = 0;
@@ -482,8 +479,7 @@ function classifyOutside(d) {
   record('outside', cause, d);
 }
 
-// 6. subset, checked like gtr and ltr against the dense universe around the bounds of both ranges.
-// The fixed pairs are the targets of negative controls.
+// 6. subset, checked like gtr and ltr. Fixed pairs are targets of negative controls.
 const sPairs = [['>=1 <3', '>=1 <2 || >=2 <3'], ['^1', '~1.2.3'], ['1.2.3-0 1.x', '1.2.3']];
 for (let i = 0; i < 3000; i++)
   sPairs.push([pick(common), pick(common)]);

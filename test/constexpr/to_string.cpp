@@ -7,8 +7,7 @@
 
 using namespace semver;
 
-// Each file in this directory is its own translation unit: the static_assert below must stay the first
-// constant evaluation, because an earlier instantiation can hide first-use defects (Clang).
+// Keep this static_assert the first constant evaluation: an earlier one can hide Clang first-use defects.
 #if SEMVER_HAS_CONSTEXPR_CORE
 static_assert(version<>{1, 2, 3, "rc.1", "build.5"}.to_string() == "1.2.3-rc.1+build.5");
 static_assert(diff(version<>{1, 2, 3}, version<>{1, 3, 0}) == version_change::minor);

@@ -10,8 +10,7 @@
 
 using namespace semver;
 
-// Each file in this directory is its own translation unit: the static_assert below must stay the first
-// constant evaluation, because an earlier instantiation can hide first-use defects (Clang).
+// Keep this static_assert the first constant evaluation: an earlier one can hide Clang first-use defects.
 #if SEMVER_HAS_CONSTEXPR_RANGES
 static_assert([] {
   char buf[40] = {};

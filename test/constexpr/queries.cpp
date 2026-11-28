@@ -7,16 +7,14 @@
 
 using namespace semver;
 
-// Each file in this directory is its own translation unit: the static_assert below must stay the first
-// constant evaluation, because an earlier instantiation can hide first-use defects (Clang).
+// Keep this static_assert the first constant evaluation: an earlier one can hide Clang first-use defects.
 #if SEMVER_HAS_CONSTEXPR_OPTIONAL
 static_assert(try_parse("1.2.3-beta")->is_prerelease());
 static_assert(*clean("  =v1.2.3  ") == version<>{1, 2, 3});
 static_assert(try_make<std::uint8_t>(1, 2, 3, "rc.1")->prerelease_tag() == "rc.1");
 static_assert(!try_make<std::uint8_t>(1, 2, 256) && !try_make(1, 2, 3, "01"));
 #endif
-// MSVC 2019 has these functions constexpr with SEMVER_HAS_CONSTEXPR_OPTIONAL 0: calls that assign no version
-// evaluate there, as in 1.0.x.
+// MSVC 2019 with SEMVER_HAS_CONSTEXPR_OPTIONAL 0 evaluates calls that assign no version, as in 1.0.x.
 #if SEMVER_HAS_CONSTEXPR_OPTIONAL || (SEMVER_HAS_CONSTEXPR_CORE && defined(_MSC_VER) && _MSC_VER < 1930 && !defined(__clang__) && \
                                      defined(__cpp_lib_optional) && __cpp_lib_optional >= 202106L)
 static_assert(*coerce("v2.3") == version<>{2, 3, 0});

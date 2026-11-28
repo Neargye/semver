@@ -21,7 +21,7 @@ int main() {
 }
 ```
 
-Real-world input and errors:
+Use `clean` for a version tag, `coerce` for partial versions, and `coerce_mode::search` to extract a version from a longer string. `diagnose` explains why text is not a version.
 
 ```cpp
 const auto tag = semver::clean("v1.2.3\n");  // 1.2.3
@@ -37,8 +37,8 @@ const auto error = semver::diagnose("v1.2");
 
 - Strict SemVer 2.0.0 parsing with a configurable input limit, plus `clean` and `coerce` for tags and partial versions.
 - Error position, reason, and hint for invalid text (`diagnose`, `diagnose_range`).
-- Ranges: wildcards, comparators, `~`, `^`, and hyphens (`1.2 - 2.3`), joined with spaces (AND) and `||` (OR).
-- Range queries: `min_version`, `intersects`, `gtr`, `ltr`, `subset`, and range text output.
+- Match ranges such as `^1.2`, `1.x`, and `1.2 - 2.3`. Combine constraints with whitespace (AND) or `||` (OR).
+- Find the lowest matching version, check whether a version lies above or below a range and whether ranges overlap or contain one another, and print a parsed range.
 - Unsigned component types of your choice. Versions of different types compare directly.
 - `from_chars` and `to_chars`, streams, `std::hash`, and `std::format` where available.
 - Compile-time use where the compiler and standard library support it.
@@ -55,7 +55,7 @@ const auto error = semver::diagnose("v1.2");
 
 ## Integration
 
-Copy [`semver.hpp`](include/semver.hpp), or use a package manager:
+Copy [`semver.hpp`](include/semver.hpp) into your project's include path, or use one of the integrations below. Replace `vx.y.z` with a release tag and `x.y.z` with the package version.
 
 - **vcpkg:** `neargye-semver`
 - **Conan:** `neargye-semver/x.y.z`
@@ -83,7 +83,7 @@ cmake -S . -B build
 cmake --install build --prefix <dir>
 ```
 
-The install step copies the header as it was at configure time. After editing `semver.hpp`, configure or build again before installing.
+After editing `semver.hpp`, configure or build again so the install step picks up the updated header.
 
 `SEMVER_OPT_BUILD_TESTS`, `SEMVER_OPT_BUILD_EXAMPLES`, and `SEMVER_OPT_INSTALL` are `ON` in a top-level build and `OFF` in a subproject.
 
@@ -96,6 +96,6 @@ C++17 or newer with:
 - Visual Studio 2019 or newer
 - Xcode 16 or newer
 
-Compile-time use needs C++20 and a capable standard library. See [`constexpr` support](doc/limitations.md#constexpr-support).
+Compile-time version parsing and range matching require C++20 and standard library support. See the [feature flags](doc/limitations.md#constexpr-support) for each operation.
 
 ## [MIT License](LICENSE)

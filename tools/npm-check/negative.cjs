@@ -1,8 +1,4 @@
-// Negative controls for check.cjs and versions.cjs. Each control replaces probe answers with wrong ones that a
-// documented difference would not explain, and the check must report them as unexplained in the expected area.
-// For versions.cjs each documented cause is also disabled, and its differences must then fail the check.
-// The unmutated runs must pass first, otherwise the controls prove nothing.
-//
+// Negative controls: clean runs pass, malformed rows, wrong answers, and disabled explanations fail.
 // Usage: node negative.cjs [--probe <path>]
 'use strict';
 const fs = require('fs');
@@ -107,6 +103,11 @@ function check(name, rows, script = 'check.cjs', more = []) {
     console.error(`the unmutated check failed with ${clean.status}: ${clean.stderr}`);
     process.exit(2);
   }
+  const query = 'M\t1.2.3\t2.0.0';
+  const malformed = await check('malformed-row', { [query]: 'ERROR' });
+  if (malformed.status !== 1 || !malformed.stderr.includes(`invalid probe response for ${JSON.stringify(query)}`))
+    throw new Error(`malformed matcher response was not diagnosed: ${malformed.stderr}`);
+
   // A few at a time: many parallel probes with large inputs can fail to spawn on Windows.
   const results = [];
   for (let k = 0; k < controls.length; k += 4)
@@ -141,8 +142,7 @@ function check(name, rows, script = 'check.cjs', more = []) {
       console.log(`caught: ${c.name}`);
     }
   }
-  // Without a cause, its differences must be left unexplained. Functions are independent, so one run disables one
-  // cause of every function.
+  // One run disables one cause of every function: its differences must be left unexplained.
   const lists = Object.entries(versions.report.causes).map(([fn, list]) => Object.entries(list).map(([cause, entry]) => ({ fn, cause, count: entry.count })));
   const rounds = [];
   for (let k = 0; lists.some((list) => k < list.length); ++k)

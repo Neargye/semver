@@ -1,5 +1,4 @@
-// Microbenchmark of parsing, serialization, comparison, and range queries.
-// Corpora come from a fixed portable generator, so checksums can be compared across builds and compilers.
+// Parsing and range microbenchmark. Fixed portable corpora, so checksums compare across compilers.
 // Usage: bench [--filter <text>] [--reps <n>] [--min-ms <n>] [--csv <file>] [--baseline <file>] [--check] [--list]
 #include <semver.hpp>
 
@@ -26,8 +25,7 @@ std::size_t allocations = 0;
 
 } // namespace
 
-// Counts global allocations. Aligned forms are not replaced, the library does not use over-aligned types.
-// GCC flags free() in the inlined replacement delete as mismatched with new.
+// Counts allocations. GCC flags free() in the inlined replacement delete as mismatched with new.
 #if defined(__GNUC__) && !defined(__clang__)
 #  pragma GCC diagnostic push
 #  pragma GCC diagnostic ignored "-Wmismatched-new-delete"
@@ -309,8 +307,7 @@ std::vector<range_set> parse_ranges(const std::vector<std::string>& in) {
   return out;
 }
 
-// ok counts successful operations, sum folds their results so the work cannot be discarded.
-// opaque keeps platform-dependent results such as hashes out of the comparable checksum.
+// sum keeps the work alive. opaque holds platform-dependent results, outside the comparable checksum.
 struct outcome {
   std::uint64_t ok = 0;
   std::uint64_t sum = 0;
@@ -621,7 +618,7 @@ std::map<std::string, baseline_row> read_baseline(const std::string& path) {
     throw std::runtime_error("cannot read baseline: " + path);
   std::map<std::string, baseline_row> rows;
   std::string line;
-  std::getline(in, line); // header
+  std::getline(in, line);
   while (std::getline(in, line)) {
     std::istringstream fields(line);
     std::string name, median, min, spread, allocs, ok, sum;

@@ -259,8 +259,7 @@ TEST_CASE("ranges with prerelease tags") {
   }
 }
 
-// Both ranges give the same answers for a small universe under the given policy, the same min_version,
-// and the same intersects with probe ranges.
+// Equal matches, min_version, and intersects on a small universe.
 static void check_same_range_under(std::string_view range_str, std::string_view same_str, semver::prerelease_policy policy) {
   INFO("range: ", range_str, ", same as: ", same_str);
   semver::range_set<> range, same;
@@ -855,23 +854,23 @@ TEST_CASE("range boundary conditions") {
   }
 
   SUBCASE("lower-inclusive upper-exclusive [>=, <)") {
-    test_parse_and_check(">=1.0.0 <2.0.0", "1.0.0"); // left boundary included
-    test_parse_and_check(">=1.0.0 <2.0.0", "1.9.9"); // interior
-    test_parse_and_check_false(">=1.0.0 <2.0.0", "2.0.0"); // right boundary excluded
-    test_parse_and_check_false(">=1.0.0 <2.0.0", "0.9.9"); // below range
+    test_parse_and_check(">=1.0.0 <2.0.0", "1.0.0");
+    test_parse_and_check(">=1.0.0 <2.0.0", "1.9.9");
+    test_parse_and_check_false(">=1.0.0 <2.0.0", "2.0.0");
+    test_parse_and_check_false(">=1.0.0 <2.0.0", "0.9.9");
   }
 
   SUBCASE("lower-exclusive (>)") {
-    test_parse_and_check(">=1.0.0", "1.0.0"); // boundary included for >=
-    test_parse_and_check(">1.0.0",  "1.0.1"); // just above
-    test_parse_and_check_false(">1.0.0", "1.0.0"); // boundary excluded
-    test_parse_and_check_false(">1.0.0", "0.9.9"); // below
+    test_parse_and_check(">=1.0.0", "1.0.0");
+    test_parse_and_check(">1.0.0",  "1.0.1");
+    test_parse_and_check_false(">1.0.0", "1.0.0");
+    test_parse_and_check_false(">1.0.0", "0.9.9");
   }
 
   SUBCASE("upper-inclusive (<=)") {
-    test_parse_and_check("<=2.0.0", "2.0.0"); // boundary included
-    test_parse_and_check("<=2.0.0", "1.9.9"); // below
-    test_parse_and_check_false("<=2.0.0", "2.0.1"); // above
+    test_parse_and_check("<=2.0.0", "2.0.0");
+    test_parse_and_check("<=2.0.0", "1.9.9");
+    test_parse_and_check_false("<=2.0.0", "2.0.1");
   }
 
   SUBCASE("partial comparators use zero-filled typed boundaries") {
@@ -904,8 +903,7 @@ TEST_CASE("range boundary conditions") {
 }
 
 TEST_CASE("range prerelease behavior in unions") {
-  // The exclude policy should accept prerelease only when at least one
-  // comparator in the matching comparator-set carries a prerelease.
+  // exclude accepts a prerelease only when a comparator of the matching branch has one on the same M.m.p.
   constexpr std::string_view union_range = ">=1.2.3 <2.0.0 || >=1.2.3-alpha.1 <1.2.3";
 
   SUBCASE("matching prerelease branch includes prerelease") {
@@ -1161,8 +1159,6 @@ TEST_CASE("advanced ranges with the default prerelease policy") {
 
   SUBCASE("tilde with prerelease lower bound: same-M.m.p prereleases included by filter") {
     // ~1.2.3-beta => >=1.2.3-beta <1.3.0-0
-    // With the exclude policy, a prerelease at 1.2.3 passes the filter because
-    // the >=1.2.3-beta comparator explicitly targets 1.2.3 with prerelease.
     CHECK(in_def("~1.2.3-beta", "1.2.3-beta"));
     CHECK(in_def("~1.2.3-beta", "1.2.3-beta.1"));
     CHECK(in_def("~1.2.3-beta", "1.2.3-rc"));
@@ -1322,8 +1318,7 @@ TEST_CASE("diagnose_range reports the position and reason of parse errors") {
     {"~>", parse_error::unexpected_end, 2},
     {"1 -2", parse_error::invalid_character, 2},
     {"1.2.3 -", parse_error::invalid_character, 6},
-    // After "A - B", a hyphen followed by whitespace is a second hyphen even when attached to B. Other attached
-    // hyphens and a hyphen at the end are invalid characters.
+    // After "A - B", a hyphen before whitespace is a second hyphen, other hyphens are invalid characters.
     {"1 - 2- 3", parse_error::invalid_hyphen_range, 5},
     {"1 - 2 - ", parse_error::invalid_hyphen_range, 6},
     {"1 - 2 -", parse_error::invalid_character, 6},

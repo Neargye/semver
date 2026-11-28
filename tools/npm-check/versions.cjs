@@ -1,12 +1,6 @@
-// Differential check of the version functions of include/semver.hpp against the pinned node-semver package:
-// compare, diff, compare_with_build, inc, clean, and coerce in both modes.
-// Every answer must equal a model of the documented behavior, written here with exact integers. Every difference
-// between that model and node-semver must have a cause from doc/reference.md. Anything else fails the check, and so
-// does a cause that explains nothing.
-//
+// Checks compare, diff, compare_with_build, inc, clean, and coerce against a model and node-semver, see README.md.
 // Usage: node versions.cjs [--probe <path>] [--out <file>] [--mutate <file>] [--without <function>:<cause>,...]
-// --mutate replaces probe answers ({"<query>": "<answer>"}, the query is the JSON array of function and arguments),
-// --without disables the listed causes. Both serve the negative controls in negative.cjs.
+// --mutate replaces probe answers, --without disables causes. Both serve negative.cjs.
 'use strict';
 const fs = require('fs');
 const cp = require('child_process');
@@ -306,9 +300,7 @@ const npmAnswers = {
   coerce_search: ([s]) => npmCoerce(s),
 };
 
-// Documented causes of a difference between the model and node-semver, see "Differences from node-semver" in
-// doc/reference.md. The first cause that holds explains the row. Each takes the arguments, the model answer, and the
-// node-semver answer.
+// Causes of a difference from node-semver documented in doc/reference.md, the first that holds explains the row.
 const large = (ids) => ids.some((id) => NUMERIC.test(id) && BigInt(id) >= SAFE);
 const prefixOf = (s) => /^[=vV \t\n\r\v\f]*/.exec(trimStart(s))[0];
 // The numbers of the first place where node-semver coerce reads a version.
@@ -332,7 +324,7 @@ const causes = {
   diff: [['exact_number', (a) => a.some((v) => large(parse(v).pre))]],
   compare_with_build: [
     ['exact_number', (a) => a.some((v) => large(parse(v).pre) || large(parse(v).build))],
-    // Numeric build identifiers compare by value, then as text. node-semver stops at the first pair equal by value.
+    // node-semver stops when different spellings like 007 and 7 compare equal.
     ['build_leading_zero', (a) => a.some((v) => parse(v).build.some((id) => /^0\d+$/.test(id)))],
   ],
   inc: [
@@ -462,7 +454,7 @@ for (const s of loose) {
   add('coerce_search', s);
 }
 
-// Queries and answers go through files: large piped input or output can come back truncated on Windows.
+// Files avoid truncated pipe I/O on Windows.
 function runProbe(lines) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'npm-check-versions-'));
   try {

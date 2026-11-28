@@ -20,8 +20,7 @@
 
 namespace {
 
-// The numbered ECMAScript form of the regular expression from semver.org.
-// Keep oracle inputs short: std::regex recursion depth grows with the input length.
+// The semver.org regex. Keep oracle inputs short: std::regex recursion depth grows with the input.
 const std::regex& semver_regex() {
   static const std::regex re{
       R"(^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*))"
@@ -64,8 +63,7 @@ expectation expect(const std::string& s) {
   return e;
 }
 
-// Independent recognizer for diagnose(): written from the SemVer grammar and the documented positions, not from the scanner.
-// Errors are reported in text order. A number is checked against its type when it ends.
+// Independent diagnose() oracle, written from the SemVer grammar and documented positions, not from the scanner.
 template <typename I1, typename I2, typename I3>
 semver::parse_diagnostic recognize(const std::string& s) {
   using semver::parse_error;

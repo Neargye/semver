@@ -394,8 +394,7 @@ TEST_CASE("constexpr parse and accessors") {
 }
 
 TEST_CASE("constexpr comparison operators") {
-  // Semver spec §11 precedence: 1.0.0-alpha < 1.0.0-alpha.1 < 1.0.0-alpha.beta
-  //   < 1.0.0-beta < 1.0.0-beta.2 < 1.0.0-beta.11 < 1.0.0-rc.1 < 1.0.0
+  // Precedence example from spec §11.
   static_assert([] {
     semver::version<> a, b;
     (void)semver::parse("1.0.0-alpha", a);
@@ -414,14 +413,14 @@ TEST_CASE("constexpr comparison operators") {
     semver::version<> a, b;
     (void)semver::parse("1.0.0-beta.2", a);
     (void)semver::parse("1.0.0-beta.11", b);
-    return a < b; // numeric: 2 < 11 (not lexicographic)
+    return a < b;
   }());
 
   static_assert([] {
     semver::version<> a, b;
     (void)semver::parse("1.0.0-rc.1", a);
     (void)semver::parse("1.0.0", b);
-    return a < b; // prerelease < release
+    return a < b;
   }());
 
   static_assert([] {
@@ -469,9 +468,9 @@ TEST_CASE("constexpr to_string round-trip") {
 TEST_CASE("constexpr valid/invalid detection") {
   static_assert(semver::valid("1.0.0-alpha-a.b-c-somethinglong+build.1-aef.1-its-okay"));
   static_assert(semver::valid("1.2.3----RC-SNAPSHOT.12.9.1--.12+788"));
-  static_assert(!semver::valid("1.2.3-0123")); // leading zero in numeric prerelease
-  static_assert(!semver::valid("01.1.1"));     // leading zero in major
-  static_assert(!semver::valid("9.8.7+meta+meta")); // double +
+  static_assert(!semver::valid("1.2.3-0123"));
+  static_assert(!semver::valid("01.1.1"));
+  static_assert(!semver::valid("9.8.7+meta+meta"));
 }
 
 #endif

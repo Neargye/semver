@@ -1,17 +1,15 @@
-// Answers check.cjs queries against include/semver.hpp.
-// Input lines (tab-separated):
+// Tab-separated range queries from check.cjs:
 //   V <range>               -> <errc>
 //   M <range> <version>     -> <exclude 0/1> <include 0/1>     (range and version must parse)
 //   N <range>               -> <min exclude> <min include>      ("-" when none)
 //   I <range> <range>       -> <exclude 0/1> <include 0/1>
 //   G <range> <version>     -> <gtr exclude> <gtr include> <ltr exclude> <ltr include>
 //   S <range> <range>       -> <subset exclude 0/1> <subset include 0/1>
-// Queries of versions.cjs, with hex-encoded arguments and std::uint64_t components ("null" when there is no result):
-//   X compare <a> <b>            -> -1, 0, or 1
-//   X compare_with_build <a> <b> -> -1, 0, or 1
-//   X diff <a> <b>               -> name of the version_change
-//   X inc <version> <change> <tag> -> <version>
-//   X clean <text>, X coerce <text>, X coerce_search <text> -> <version>
+// Version queries from versions.cjs use hex-encoded arguments and uint64_t components.
+//   X compare|compare_with_build <a> <b>  -> comparison result as returned
+//   X diff <a> <b>                        -> version_change name
+//   X inc <version> <change> <tag>        -> version or null
+//   X clean|coerce|coerce_search <text>   -> version or null
 #include <semver.hpp>
 #include <cstdint>
 #include <iostream>
@@ -88,11 +86,10 @@ semver::version_change change_of(const std::string& name) {
 }
 
 std::string version_query(const std::string& op, const std::vector<std::string>& a) {
-  const auto sign = [](int c) { return std::to_string(c < 0 ? -1 : c > 0 ? 1 : 0); };
   if (op == "compare")
-    return sign(semver::compare(wide(a.at(0)), wide(a.at(1))));
+    return std::to_string(semver::compare(wide(a.at(0)), wide(a.at(1))));
   if (op == "compare_with_build")
-    return sign(semver::compare_with_build(wide(a.at(0)), wide(a.at(1))));
+    return std::to_string(semver::compare_with_build(wide(a.at(0)), wide(a.at(1))));
   if (op == "diff")
     return change_name(semver::diff(wide(a.at(0)), wide(a.at(1))));
   if (op == "inc")
