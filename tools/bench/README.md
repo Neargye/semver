@@ -25,9 +25,9 @@ Use Release builds only: debug or checked standard libraries (`_GLIBCXX_DEBUG`, 
 Options:
 
 - `--check` runs one pass per case without timing. It exits with status 1 if a case with an expected success count gives a different count.
-- `--filter <text>` runs only cases whose name contains the text, for example `--filter range`.
+- `--filter <text>` runs only cases whose name contains the text, for example `--filter range`. If no case matches, the program exits with status 2 before opening the CSV file.
 - `--reps <n>` sets the number of timed batches (default 15). `--min-ms <n>` sets the minimum batch duration (default 20).
-- `--csv <file>` writes the results. `--baseline <file>` compares with a previous CSV.
+- `--csv <file>` writes the results. If opening, writing, or closing the file fails, the program exits with status 2. `--baseline <file>` compares with a previous CSV.
 - `--list` prints the case names.
 
 ## Compare with a baseline

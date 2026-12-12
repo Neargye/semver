@@ -11,6 +11,8 @@ const i = args.indexOf('--probe');
 const probe = i < 0 ? [] : ['--probe', path.resolve(args[i + 1])];
 
 const controls = [
+  { name: 'v= accepted like node-semver', area: 'acceptance', rows: { 'V\tv=1': '0' },
+    found: (u) => u.range === 'v=1' && u.ours === 0 },
   { name: 'complete != range rejected', area: 'acceptance', rows: { 'V\t!=1.2.3-rc.1 !=2.0.0+b': '22' },
     found: (u) => u.range === '!=1.2.3-rc.1 !=2.0.0+b' },
   { name: 'wildcard absorbs a matching prerelease branch', area: 'matching', rows: { 'M\t~1.2.3-alpha || *\t1.2.3-beta': '0\t1' },

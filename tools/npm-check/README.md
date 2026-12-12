@@ -31,7 +31,7 @@ Each C++ answer must match a model of the [documented behavior](../../doc/refere
 node negative.cjs
 ```
 
-The script requires a clean run, then injects wrong answers through `--mutate <file>`. Controls cover false overflow, `!=` with a partial version, `^=` rejected for another reason, matching differences, missing or invalid minima, incorrect intersection witnesses, and wrong `min_version`, `intersects`, `gtr`, `ltr`, or `subset` answers, including ones that node-semver shares. Each must exit with 1 and identify the injected error. For `versions.cjs` it injects wrong answers of the version functions, most of them the answers of node-semver, and then disables each documented cause with `--without <function>:<cause>`. Every run must fail on exactly the affected function. `negative.cjs` fails if any control is missed and accepts `--probe <path>`.
+The script requires a clean run, then injects wrong answers through `--mutate <file>`. Controls cover accepting `v=1` like node-semver, false overflow, `!=` with a partial version, `^=` rejected for another reason, matching differences, missing or invalid minima, incorrect intersection witnesses, and wrong `min_version`, `intersects`, `gtr`, `ltr`, or `subset` answers, including ones that node-semver shares. Each must exit with 1 and identify the injected error. For `versions.cjs` it injects wrong answers of the version functions, most of them the answers of node-semver, and then disables each documented cause with `--without <function>:<cause>`. Every run must fail on exactly the affected function. `negative.cjs` fails if any control is missed and accepts `--probe <path>`.
 
 ## Query differences
 

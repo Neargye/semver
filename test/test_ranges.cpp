@@ -498,9 +498,10 @@ TEST_CASE("ranges accept a v prefix and ignore build metadata of complete versio
     semver::range_set<std::uint8_t> small;
     REQUIRE(semver::parse("v255.255.255+b", small));
     CHECK(small.contains(semver::version<std::uint8_t>{255, 255, 255}));
-    const auto result = semver::parse("v1 || v256", small);
+    constexpr std::string_view input = "v1 || v256";
+    const auto result = semver::parse(input, small);
     CHECK(result.ec == std::errc::result_out_of_range);
-    CHECK(result.ptr == std::string_view{"v1 || v256"}.data() + 6);
+    CHECK(result.ptr == input.data() + 6);
   }
 }
 
@@ -520,7 +521,7 @@ TEST_CASE("range parse failures") {
   }
 
   SUBCASE("other prefixes are rejected") {
-    constexpr std::array<std::string_view, 11> invalid = {{"~>=1.2.3", "~=>1.2.3", "~ >1.2.3", "~~1.2.3", "V1.2.3", "vv1.2.3", "v 1.2.3", "vx", "v*", "v1.v2", "v"}};
+    constexpr std::array<std::string_view, 12> invalid = {{"~>=1.2.3", "~=>1.2.3", "~ >1.2.3", "~~1.2.3", "V1.2.3", "vv1.2.3", "v 1.2.3", "v=1.2.3", "vx", "v*", "v1.v2", "v"}};
     for (const auto range : invalid) {
       CAPTURE(range);
       REQUIRE_FALSE(semver::parse(range, rs));

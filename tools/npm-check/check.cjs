@@ -123,7 +123,7 @@ const singles = ops.flatMap((op) => operands.map((o) => op + o));
 const edge = [
   '', ' ', '1.x.x', '*.*.*', '1.x.3', '*.2', 'v1.2.3', '=v1.2.3', '>=v1.2', 'V1.2.3', '1.2.3+build', '>=1.2.3+b.1', '1.2+b',
   'vv1', 'v*', 'vx', 'v1.x', '~v1.2', '^v1', '>= v1', 'v 1', '1.2.3-a+b', '^1.2.3+b', '1.2.3+b - 2+c', '1.x+b', '*+b', '1.2.3+', '1.2.3+b..c', '1.2.3+b_c',
-  '1.2.3+b+c', '1.2.3 +b', '+b', 'v=1', '=v=1', '1.2.3-rev1+b', '1.2.3-v2+b', '~v1.2.3-rc.v1+meta',
+  '1.2.3+b+c', '1.2.3 +b', '+b', 'v=1', '=v=1', 'v=1.2.3', '1.2.3-rev1+b', '1.2.3-v2+b', '~v1.2.3-rc.v1+meta',
   '1.2.3 - 2.3.4', '1.2 - 2', '* - 1.2.3', '1.2.3-2.3.4', '=1 - 2', '1 - =2', '1.2.3-alpha - 2', '1 - 2.0.0-rc.1', '0 - 0.0.0-beta',
   '0.0.0 - 1', '1.x - 2.x.x', '1.2.3 - *', '* - *', '2 - 1', '1 - 2 || 3', '>=1 1 - 2', '1 - 2 <3', '1 -2', '1- 2', '1 - 2 - 3', 'v1 - v2',
   '1.2.3+b - 2', '1.2.3 - 4294967295.0.0', '4294967295 - 5', '1.2.3  -   2.3.4', '~>1.2', '~=1.2', '~> 1.2', '~>=1.2', '1.2.3 - =v2', '=1.2 - =2', '1 - =2.3.4-rc.1', '==1.2.3', '>=1.2, <2', '>= 1.2.3', '> =1.2.3',
@@ -190,6 +190,7 @@ const withoutNotEqual = (r) => {
 };
 // ^=1.2.3 is explained only if this library and node-semver both read the range without that = alike.
 const withoutCaretEquals = (r) => r.replace(/(^|\s|\|\|)\^=/g, '$1^');
+const hasVEquals = (r) => /(^|[\s=<>~^|])v=/.test(r);
 function acceptanceCause(r, ourEc, npmAccepts, caretEc) {
   if (!npmAccepts) {
     const plain = withoutNotEqual(r);
@@ -219,7 +220,7 @@ function acceptanceCause(r, ourEc, npmAccepts, caretEc) {
     return 'build metadata on a partial or wildcard version';
   if (/(^|\s)\+|\+[0-9A-Za-z.-]*\+/.test(r))
     return 'detached or repeated build metadata';
-  if (/(^|[\s=<>~^|])v=/.test(r))
+  if (hasVEquals(r))
     return 'v=';
   if (/(^|[\s~^<>=]|\d\.)[*xX](\.[*xX])*(\.\d|-)/.test(r))
     return 'numeric component or qualifier after a wildcard';
@@ -295,7 +296,7 @@ const includeOnly = new Set();
 ranges.forEach((r, i) => {
   const ec = Number(accept[i][0]);
   const theirs = npmValid(r);
-  if (ec !== 0 && acceptedExtensions.has(r))
+  if ((ec !== 0 && acceptedExtensions.has(r)) || (ec === 0 && hasVEquals(r)))
     return record('acceptance', null, { range: r, ours: ec, npm: npm.validRange(r) });
   if (ec === 0 && npm.validRange(r) === null && npm.validRange(r, { includePrerelease: true }) !== null)
     includeOnly.add(r);

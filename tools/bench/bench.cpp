@@ -669,6 +669,10 @@ int main(int argc, char** argv) {
       return 0;
     }
 
+    const auto matches = [&filter](const bench_case& c) { return c.name.find(filter) != std::string::npos; };
+    if (std::none_of(cases.begin(), cases.end(), matches))
+      throw std::invalid_argument("no cases match filter: " + filter);
+
     // Positive control: a dynamically linked standard library can allocate outside this replacement.
     const auto control_before = allocations;
     { std::string control(200, 'x'); sink = sink + static_cast<unsigned char>(control[100]); }
@@ -696,7 +700,7 @@ int main(int argc, char** argv) {
 
     int failures = 0;
     for (const auto& c : cases) {
-      if (!filter.empty() && c.name.find(filter) == std::string::npos)
+      if (!matches(c))
         continue;
       const auto m = measure(c, reps, min_ms * 1e6, !check);
       std::string note;
@@ -723,8 +727,13 @@ int main(int argc, char** argv) {
         std::snprintf(spread, sizeof(spread), "%.1f", m.spread_pct);
       }
       std::printf("%-30s %12s %12s %8s %10s %6llu %s\n", c.name.c_str(), median, min, spread, allocs, static_cast<unsigned long long>(m.ok), note.c_str());
-      if (csv)
+      if (csv.is_open())
         csv << c.name << "," << m.median_ns << "," << m.min_ns << "," << m.spread_pct << "," << (counting ? m.allocations_per_op : -1) << "," << m.ok << "," << m.sum << "\n";
+    }
+    if (csv.is_open()) {
+      csv.close();
+      if (!csv)
+        throw std::runtime_error("cannot write csv: " + csv_path);
     }
     return failures == 0 ? 0 : 1;
   } catch (const std::exception& e) {

@@ -1097,7 +1097,7 @@ TEST_CASE("documented differences from node-semver") {
   SUBCASE("forms that node-semver accepts are rejected") {
     semver::range_set<> rs;
     REQUIRE(semver::parse("1.2.3", rs));
-    for (const auto text : {"", " ", "1.2.3 ||", "~>=1.2", "> =1.2.3", "~1.x.3", "1.x.x-alpha", "1.2+b", "1.x+b", "vx", "vv1.2.3"}) {
+    for (const std::string_view text : {"", " ", "1.2.3 ||", "~>=1.2", "> =1.2.3", "~1.x.3", "1.x.x-alpha", "1.2+b", "1.x+b", "vx", "vv1.2.3", "v=1", "=v=1"}) {
       CAPTURE(text);
       CHECK(semver::parse(text, rs).ec == std::errc::invalid_argument);
     }
