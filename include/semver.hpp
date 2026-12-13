@@ -1709,9 +1709,9 @@ namespace std {
     std::size_t operator()(const semver::version<I1, I2, I3>& v) const noexcept {
       // Build metadata is excluded by SemVer §10.
 #if SIZE_MAX > UINT32_MAX
-      static constexpr auto hash_combine_constant = std::size_t{0x9e3779b97f4a7c15ULL};
+      static constexpr std::size_t hash_combine_constant{0x9e3779b97f4a7c15ULL};
 #else
-      static constexpr auto hash_combine_constant = std::size_t{0x9e3779b9U};
+      static constexpr std::size_t hash_combine_constant{0x9e3779b9U};
 #endif
       static constexpr auto hash_combine = [](std::size_t seed, std::size_t value) noexcept -> std::size_t {
         return seed ^ (value + hash_combine_constant + (seed << 6) + (seed >> 2));
