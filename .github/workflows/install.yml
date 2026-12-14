@@ -1,19 +1,32 @@
 name: install
 
-on: [push, pull_request]
+on:
+  push:
+    branches: [master]
+    paths-ignore: ['**.md', 'doc/**']
+  pull_request:
+    paths-ignore: ['**.md', 'doc/**']
+  workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
     name: CMake package
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     env:
       SEMVER_EXPECTED_VERSION: 1.0.1
 
     steps:
-    - uses: actions/checkout@v7
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
 
     - name: Install semver
       run: |
@@ -39,7 +52,7 @@ jobs:
           -DCMAKE_PREFIX_PATH="${{ github.workspace }}/install" \
           -DSEMVER_EXPECTED_VERSION="${SEMVER_EXPECTED_VERSION}"
         cmake --build build-consumer --parallel
-        ctest --test-dir build-consumer --output-on-failure
+        ctest --test-dir build-consumer --output-on-failure --no-tests=error
 
     - name: Test build-tree package
       run: |
@@ -48,7 +61,7 @@ jobs:
           -DCMAKE_PREFIX_PATH="${{ github.workspace }}/build-install" \
           -DSEMVER_EXPECTED_VERSION="${SEMVER_EXPECTED_VERSION}"
         cmake --build build-tree-consumer --parallel
-        ctest --test-dir build-tree-consumer --output-on-failure
+        ctest --test-dir build-tree-consumer --output-on-failure --no-tests=error
 
     - name: Test DESTDIR package
       run: |
@@ -56,3 +69,54 @@ jobs:
           cmake --install build-install --config Release
         test -f "${{ github.workspace }}/stage/usr/include/semver.hpp"
         test -f "${{ github.workspace }}/stage/usr/share/semver/LICENSE"
+        cmake -S test/cmake-consumer -B build-destdir-consumer \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DCMAKE_PREFIX_PATH="${{ github.workspace }}/stage/usr" \
+          -DSEMVER_EXPECTED_VERSION="${SEMVER_EXPECTED_VERSION}"
+        cmake --build build-destdir-consumer --parallel
+        ctest --test-dir build-destdir-consumer --output-on-failure --no-tests=error
+
+    - name: Test relocated package
+      run: |
+        mv "${{ github.workspace }}/install" "${{ github.workspace }}/relocated"
+        cmake -S test/cmake-consumer -B build-relocated-consumer \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DCMAKE_PREFIX_PATH="${{ github.workspace }}/relocated" \
+          -DSEMVER_EXPECTED_VERSION="${SEMVER_EXPECTED_VERSION}"
+        cmake --build build-relocated-consumer --parallel
+        ctest --test-dir build-relocated-consumer --output-on-failure --no-tests=error
+
+    - name: Test absolute install directories
+      run: |
+        prefix="${{ github.workspace }}/install absolute"
+        cmake -S . -B build-absolute \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DCMAKE_INSTALL_PREFIX="$prefix" \
+          -DCMAKE_INSTALL_INCLUDEDIR="$prefix/custom include" \
+          -DCMAKE_INSTALL_LIBDIR="$prefix/custom-lib" \
+          -DSEMVER_OPT_BUILD_EXAMPLES=OFF \
+          -DSEMVER_OPT_BUILD_TESTS=OFF \
+          -DSEMVER_OPT_INSTALL=ON
+        cmake --install build-absolute --config Release
+        test -f "$prefix/custom include/semver.hpp"
+        test -f "$prefix/share/semver/LICENSE"
+        cmake -S test/cmake-consumer -B build-absolute-consumer \
+          -DCMAKE_BUILD_TYPE=Release \
+          -Dsemver_DIR="$prefix/custom-lib/cmake/semver" \
+          -DSEMVER_EXPECTED_VERSION="${SEMVER_EXPECTED_VERSION}"
+        cmake --build build-absolute-consumer --parallel
+        ctest --test-dir build-absolute-consumer --output-on-failure --no-tests=error
+
+    - name: Test header version change after configuration
+      run: |
+        src="$(mktemp -d)"
+        cp -R CMakeLists.txt LICENSE include "$src/"
+        cmake -S "$src" -B "$src/build" -DSEMVER_OPT_BUILD_EXAMPLES=OFF -DSEMVER_OPT_BUILD_TESTS=OFF
+        sed -i 's/^#define SEMVER_VERSION_PATCH /&1/' "$src/include/semver.hpp"
+        cmake --install "$src/build" --prefix "$src/install"
+        cmp include/semver.hpp "$src/install/include/semver.hpp"
+        if cmake --build "$src/build" > "$src/rebuild.log" 2>&1; then
+          echo "Build accepted a header version different from the package version"
+          exit 1
+        fi
+        grep -F "Expected '#define SEMVER_VERSION_PATCH " "$src/rebuild.log"
