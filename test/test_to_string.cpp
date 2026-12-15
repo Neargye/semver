@@ -41,18 +41,13 @@ TEST_CASE("to string") {
 TEST_CASE("operator<<") {
   std::ostringstream os;
 
-  SUBCASE("basic version") {
-    version v;
-    REQUIRE(parse("1.2.3", v));
-    os << v;
-    REQUIRE(os.str() == "1.2.3");
-  }
-
-  SUBCASE("with prerelease and build metadata") {
-    version v;
-    REQUIRE(parse("1.0.0-alpha.1+build.42", v));
-    os << v;
-    REQUIRE(os.str() == "1.0.0-alpha.1+build.42");
+  SUBCASE("canonical text") {
+    for (const auto text : {"1.2.3", "2.1.0", "1.0.0-alpha.1", "1.0.0+build.42", "1.0.0-alpha.1+build.42", "1.2.3-rc.1+build.999"}) {
+      CAPTURE(text);
+      std::ostringstream stream;
+      stream << from_string(text);
+      CHECK(stream.str() == text);
+    }
   }
 
   SUBCASE("uint8_t components are rendered as numbers") {
@@ -91,6 +86,21 @@ TEST_CASE("operator<<") {
     custom << v;
     const auto text = custom.str();
     CHECK(std::string_view{text.data(), text.size()} == "______255.2.3-rc.1+build255.2.3-rc.1+build______");
+  }
+}
+
+TEST_CASE("operator<< routes correctly to stream types") {
+  SUBCASE("std::ostream base reference") {
+    std::ostringstream oss;
+    std::ostream& base = oss;
+    base << from_string("3.0.0-alpha+meta");
+    CHECK(oss.str() == "3.0.0-alpha+meta");
+  }
+
+  SUBCASE("chained << calls") {
+    std::ostringstream oss;
+    oss << from_string("1.0.0") << " vs " << from_string("2.0.0");
+    CHECK(oss.str() == "1.0.0 vs 2.0.0");
   }
 }
 
@@ -158,46 +168,10 @@ TEST_CASE("std::formatter") {
 }
 #endif
 
-TEST_CASE("to_chars zero-allocation serialization") {
+TEST_CASE("to_chars buffers and component types") {
   static_assert(!std::is_same_v<semver::to_chars_result, semver::from_chars_result>);
   static_assert(std::is_same_v<decltype(semver::to_chars_result::ptr), char*>);
   static_assert(std::is_same_v<decltype(semver::from_chars_result::ptr), const char*>);
-
-  SUBCASE("basic version") {
-    version<> v;
-    REQUIRE(parse("1.2.3", v));
-    char buf[32];
-    const auto r = semver::to_chars(buf, buf + sizeof(buf), v);
-    REQUIRE(r);
-    REQUIRE(std::string_view(buf, static_cast<std::size_t>(r.ptr - buf)) == "1.2.3");
-  }
-
-  SUBCASE("version with prerelease") {
-    version<> v;
-    REQUIRE(parse("1.0.0-alpha.1", v));
-    char buf[32];
-    const auto r = semver::to_chars(buf, buf + sizeof(buf), v);
-    REQUIRE(r);
-    REQUIRE(std::string_view(buf, static_cast<std::size_t>(r.ptr - buf)) == "1.0.0-alpha.1");
-  }
-
-  SUBCASE("version with build metadata") {
-    version<> v;
-    REQUIRE(parse("2.3.4+build.42", v));
-    char buf[32];
-    const auto r = semver::to_chars(buf, buf + sizeof(buf), v);
-    REQUIRE(r);
-    REQUIRE(std::string_view(buf, static_cast<std::size_t>(r.ptr - buf)) == "2.3.4+build.42");
-  }
-
-  SUBCASE("version with prerelease and build metadata") {
-    version<> v;
-    REQUIRE(parse("1.0.0-alpha.1+build.42", v));
-    char buf[64];
-    const auto r = semver::to_chars(buf, buf + sizeof(buf), v);
-    REQUIRE(r);
-    REQUIRE(std::string_view(buf, static_cast<std::size_t>(r.ptr - buf)) == "1.0.0-alpha.1+build.42");
-  }
 
   SUBCASE("buffer exactly the right size succeeds") {
     version<> v;
@@ -225,21 +199,6 @@ TEST_CASE("to_chars zero-allocation serialization") {
     const auto r = semver::to_chars(buf, buf, v);
     REQUIRE_FALSE(r);
     REQUIRE(r.ec == std::errc::value_too_large);
-  }
-
-  SUBCASE("round-trip: to_chars output matches to_string") {
-    constexpr std::array<std::string_view, 6> cases = {{
-      "0.0.0", "1.2.3", "1.0.0-alpha.1+build", "10.20.30",
-      "999999999.999999999.999999999", "1.2.3----RC-SNAPSHOT.12.9.1--.12+788"
-    }};
-    for (auto sv : cases) {
-      version<> v;
-      REQUIRE(parse(sv, v));
-      char buf[256];
-      const auto r = semver::to_chars(buf, buf + sizeof(buf), v);
-      REQUIRE(r);
-      REQUIRE(std::string_view(buf, static_cast<std::size_t>(r.ptr - buf)) == v.to_string());
-    }
   }
 
   SUBCASE("uint8_t version serializes correctly") {
@@ -290,4 +249,35 @@ TEST_CASE("to_chars zero-allocation serialization") {
     REQUIRE_FALSE(r);
     REQUIRE(r.ec == std::errc::value_too_large);
   }
+}
+
+TEST_CASE("serialization preserves canonical text") {
+  constexpr std::string_view cases[] = {
+    "0.0.0", "1.2.3", "10.20.30", "10.200.3000", "999999999.999999999.999999999",
+    "1.0.0-alpha.1", "1.2.3-alpha", "1.2.3-alpha.1", "1.2.3-0.3.7", "1.0.0-rc.1", "1.0.0-x.7.z.92",
+    "2.3.4+build.42", "1.2.3+build.42", "1.0.0+20130313144700", "1.0.0+exp.sha.5114f85",
+    "1.0.0-alpha.1+build.42", "1.0.0-alpha.1+build", "1.2.3-alpha.1+build.42",
+    "1.2.3-beta.1+sha.1234", "1.0.0-alpha.1+build.99", "1.2.3----RC-SNAPSHOT.12.9.1--.12+788",
+    "2.0.0-rc.3+exp.sha.abc"
+  };
+  for (const auto text : cases) {
+    CAPTURE(text);
+    const auto v = try_parse(text);
+    REQUIRE(v);
+    char buffer[128]{};
+    const auto result = to_chars(buffer, buffer + sizeof(buffer), *v);
+    REQUIRE(result);
+    CHECK(result.ptr == buffer + text.size());
+    CHECK(std::string_view(buffer, text.size()) == text);
+    CHECK(v->to_string() == text);
+  }
+
+#if SEMVER_HAS_CONSTEXPR_CORE
+  static_assert([]() constexpr {
+    const version<> v{1, 2, 3, "rc.1"};
+    std::array<char, 32> buf = {};
+    const auto r = to_chars(buf.data(), buf.data() + buf.size(), v);
+    return r.ec == std::errc{} && buf[0] == '1' && buf[1] == '.' && buf[2] == '2' && buf[3] == '.' && buf[4] == '3' && buf[5] == '-' && buf[6] == 'r' && buf[7] == 'c';
+  }(), "to_chars must be constexpr when core support is enabled");
+#endif
 }

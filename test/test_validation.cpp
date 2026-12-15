@@ -39,13 +39,13 @@ TEST_CASE("validation") {
 #endif
 
   SUBCASE("runtime valid") {
-    for (auto version: valid_versions) {
+    for (auto version : valid_versions) {
       REQUIRE(valid(version));
     }
   }
 
   SUBCASE("runtime invalid") {
-    for (auto version: invalid_versions) {
+    for (auto version : invalid_versions) {
       REQUIRE_FALSE(valid(version));
     }
   }
@@ -80,34 +80,31 @@ TEST_CASE("valid with type-parameterized integer range") {
 }
 
 TEST_CASE("SEMVER_MAX_INPUT_LENGTH") {
-  SUBCASE("input at limit is accepted") {
-    // Build a valid version string padded with build metadata to reach the limit
-    std::string input = "1.0.0+";
+  static_assert(semver::max_input_length == SEMVER_MAX_INPUT_LENGTH);
+  for (const auto prefix : {"1.0.0-", "1.0.0+"}) {
+    CAPTURE(prefix);
+    std::string input = prefix;
     input.append(SEMVER_MAX_INPUT_LENGTH - input.size(), 'a');
     REQUIRE(input.size() == SEMVER_MAX_INPUT_LENGTH);
-    semver::version<> v;
-    REQUIRE(semver::parse(input, v));
-    REQUIRE(v.major() == 1);
+    version<> v;
+    REQUIRE(parse(input, v));
+    CHECK(valid(input));
+    CHECK(v.to_string() == input);
+
+    input += 'b';
+    const auto original = v.to_string();
+    const auto result = parse(input, v);
+    CHECK(result.ec == std::errc::value_too_large);
+    CHECK(result.ptr == input.data());
+    CHECK(v.to_string() == original);
   }
 
-  SUBCASE("input exceeding limit is rejected") {
-    std::string input = "1.0.0+";
-    input.append(SEMVER_MAX_INPUT_LENGTH - input.size() + 1, 'b');
-    REQUIRE(input.size() == SEMVER_MAX_INPUT_LENGTH + 1);
-    semver::version<> v;
-    const auto result = semver::parse(input, v);
-    REQUIRE_FALSE(result);
-    REQUIRE(result.ec == std::errc::value_too_large);
-  }
-
-  SUBCASE("range_set parse also respects the limit") {
-    std::string input = ">=1.0.0+";
-    input.append(SEMVER_MAX_INPUT_LENGTH - input.size() + 1, 'c');
-    semver::range_set<> rs;
-    const auto result = semver::parse(input, rs);
-    REQUIRE_FALSE(result);
-    REQUIRE(result.ec == std::errc::value_too_large);
-  }
+  std::string input = ">=1.0.0+";
+  input.append(SEMVER_MAX_INPUT_LENGTH - input.size() + 1, 'c');
+  semver::range_set<> rs;
+  const auto result = semver::parse(input, rs);
+  CHECK(result.ec == std::errc::value_too_large);
+  CHECK(result.ptr == input.data());
 }
 
 TEST_CASE("from_chars_result pointer semantics") {
@@ -176,6 +173,8 @@ TEST_CASE("direct construction validates component conversions") {
 
   SUBCASE("values outside explicit component storage are rejected") {
     CHECK_THROWS_AS((semver::version<std::uint8_t>(256, 2, 3)), std::out_of_range);
+    CHECK_THROWS_AS((semver::version<std::uint8_t>(1, 256, 3)), std::out_of_range);
+    CHECK_THROWS_AS((semver::version<std::uint8_t>(1, 2, -3)), std::out_of_range);
     CHECK_THROWS_AS((semver::version<>(std::numeric_limits<std::uint64_t>::max(), 2, 3)), std::out_of_range);
   }
 
@@ -244,13 +243,63 @@ TEST_CASE("version copy and move preserve public state") {
   }
 }
 
+TEST_CASE("swap(version&, version&) correctness") {
+  SUBCASE("exchanges all fields including prerelease and build metadata") {
+    auto a = from_string("1.2.3-alpha.1+build.1");
+    auto b = from_string("4.5.6-beta.2+build.2");
+    using std::swap;
+    swap(a, b);
+    CHECK(a.major() == 4);
+    CHECK(a.minor() == 5);
+    CHECK(a.patch() == 6);
+    CHECK(a.prerelease_tag() == "beta.2");
+    CHECK(a.build_metadata() == "build.2");
+    CHECK(b.major() == 1);
+    CHECK(b.minor() == 2);
+    CHECK(b.patch() == 3);
+    CHECK(b.prerelease_tag() == "alpha.1");
+    CHECK(b.build_metadata() == "build.1");
+  }
+
+  SUBCASE("swap release versions") {
+    version<> a{1, 0, 0};
+    version<> b{2, 0, 0};
+    using std::swap;
+    swap(a, b);
+    CHECK(a.major() == 2);
+    CHECK(b.major() == 1);
+    CHECK(a.prerelease_tag().empty());
+    CHECK(b.prerelease_tag().empty());
+  }
+
+  SUBCASE("swap is its own inverse (double-swap = identity)") {
+    auto a = from_string("1.2.3-alpha");
+    const auto a_orig = a;
+    auto b = from_string("9.9.9");
+    const auto b_orig = b;
+    using std::swap;
+    swap(a, b);
+    swap(a, b);
+    CHECK(a == a_orig);
+    CHECK(b == b_orig);
+  }
+
+#if SEMVER_HAS_CONSTEXPR_CORE
+  static_assert([]() constexpr {
+    version<> a{1, 0, 0};
+    version<> b{2, 0, 0};
+    using std::swap;
+    swap(a, b);
+    return a.major() == 2 && b.major() == 1;
+  }(), "swap must be constexpr when core support is enabled");
+#endif
+}
+
 TEST_CASE("re-parsing into same object resets state") {
   semver::version<> v;
   REQUIRE(semver::parse("1.2.3-alpha+build", v));
   REQUIRE(v.prerelease_tag() == "alpha");
   REQUIRE(v.build_metadata() == "build");
-
-  // Parsing a release version must clear prerelease and build metadata.
   REQUIRE(semver::parse("4.5.6", v));
   REQUIRE(v.major() == 4);
   REQUIRE(v.minor() == 5);
@@ -289,14 +338,12 @@ TEST_CASE("constexpr parse and accessors") {
     return v.major() == 10 && v.minor() == 20 && v.patch() == 30;
   }());
 
-  // Prerelease tag preserved at compile time
   static_assert([] {
     semver::version<> v;
     (void)semver::parse("1.0.0-alpha.beta.1", v);
     return v.prerelease_tag() == "alpha.beta.1";
   }());
 
-  // Build metadata preserved at compile time
   static_assert([] {
     semver::version<> v;
     (void)semver::parse("1.0.0+sha.42089", v);
@@ -305,8 +352,7 @@ TEST_CASE("constexpr parse and accessors") {
 }
 
 TEST_CASE("constexpr comparison operators") {
-  // Semver spec §11 precedence: 1.0.0-alpha < 1.0.0-alpha.1 < 1.0.0-alpha.beta
-  //   < 1.0.0-beta < 1.0.0-beta.2 < 1.0.0-beta.11 < 1.0.0-rc.1 < 1.0.0
+  // Precedence example from spec §11.
   static_assert([] {
     semver::version<> a, b;
     (void)semver::parse("1.0.0-alpha", a);
@@ -325,17 +371,16 @@ TEST_CASE("constexpr comparison operators") {
     semver::version<> a, b;
     (void)semver::parse("1.0.0-beta.2", a);
     (void)semver::parse("1.0.0-beta.11", b);
-    return a < b; // numeric: 2 < 11 (not lexicographic)
+    return a < b;
   }());
 
   static_assert([] {
     semver::version<> a, b;
     (void)semver::parse("1.0.0-rc.1", a);
     (void)semver::parse("1.0.0", b);
-    return a < b; // prerelease < release
+    return a < b;
   }());
 
-  // Equality: build metadata ignored
   static_assert([] {
     semver::version<> a, b;
     (void)semver::parse("1.0.0+build.1", a);
@@ -343,7 +388,6 @@ TEST_CASE("constexpr comparison operators") {
     return a == b;
   }());
 
-  // Major/minor/patch ordering
   static_assert([] {
     semver::version<> a, b;
     (void)semver::parse("2.0.0", a);
@@ -382,9 +426,9 @@ TEST_CASE("constexpr to_string round-trip") {
 TEST_CASE("constexpr valid/invalid detection") {
   static_assert(semver::valid("1.0.0-alpha-a.b-c-somethinglong+build.1-aef.1-its-okay"));
   static_assert(semver::valid("1.2.3----RC-SNAPSHOT.12.9.1--.12+788"));
-  static_assert(!semver::valid("1.2.3-0123")); // leading zero in numeric prerelease
-  static_assert(!semver::valid("01.1.1"));     // leading zero in major
-  static_assert(!semver::valid("9.8.7+meta+meta")); // double +
+  static_assert(!semver::valid("1.2.3-0123"));
+  static_assert(!semver::valid("01.1.1"));
+  static_assert(!semver::valid("9.8.7+meta+meta"));
 }
 
 #endif
@@ -437,7 +481,6 @@ TEST_CASE("constexpr range_set") {
     return !rs.contains(v);
   }());
 
-  // Union (||) at compile time
   static_assert([] {
     semver::range_set<> rs;
     (void)semver::parse(">=1.0.0 <2.0.0 || >=3.0.0 <4.0.0", rs);
@@ -448,7 +491,6 @@ TEST_CASE("constexpr range_set") {
     return rs.contains(v1) && rs.contains(v2) && !rs.contains(v3);
   }());
 
-  // Prerelease in range at compile time
   static_assert([] {
     semver::range_set<> rs;
     (void)semver::parse(">1.0.0-alpha.1", rs);
@@ -480,7 +522,10 @@ TEST_CASE("constexpr version constructor") {
     return v.major() == 1 && v.minor() == 2 && v.patch() == 3 && v.prerelease_tag().empty() && v.build_metadata().empty();
   }());
 
-  static_assert([] { semver::version<> v{1, 2, 3, "alpha.1", "build.01"}; return v.prerelease_tag() == "alpha.1" && v.build_metadata() == "build.01"; }());
+  static_assert([] {
+    semver::version<> v{1, 2, 3, "alpha.1", "build.01"};
+    return v.prerelease_tag() == "alpha.1" && v.build_metadata() == "build.01";
+  }());
 
   static_assert([] { return semver::version<>{1, 2, 3, "alpha.1", "build.01"}.without_prerelease().to_string() == "1.2.3+build.01"; }());
 
@@ -493,14 +538,16 @@ TEST_CASE("constexpr version constructor") {
 }
 #endif
 
+// The old string ABI (_GLIBCXX_USE_CXX11_ABI=0) has no constexpr std::string, so the flags are 0 there.
 #if defined(__GNUC__) && __GNUC__ >= 14 && !defined(__clang__) && defined(__GLIBCXX__) && \
-    defined(_GLIBCXX_RELEASE) && _GLIBCXX_RELEASE >= 14 && __cplusplus >= 202002L
+    defined(_GLIBCXX_RELEASE) && _GLIBCXX_RELEASE >= 14 && __cplusplus >= 202002L && \
+    defined(_GLIBCXX_USE_CXX11_ABI) && _GLIBCXX_USE_CXX11_ABI
 static_assert(SEMVER_HAS_CONSTEXPR == 1, "GCC with libstdc++ 14+ must enable constexpr parsing in C++20");
-static_assert(SEMVER_HAS_CONSTEVAL_LITERAL == 1, "GCC with libstdc++ 14+ must expose the consteval literal in C++20");
+static_assert(SEMVER_HAS_CONSTEVAL_LITERAL == 1, "GCC with libstdc++ 14+ must evaluate the literal in C++20");
 #endif
 
 #if SEMVER_HAS_CONSTEVAL_LITERAL
-TEST_CASE("consteval _semver literal") {
+TEST_CASE("_semver literal in constant evaluation") {
   using namespace semver::literals;
 
   static_assert([] { return "1.2.3"_semver.major() == 1; }());

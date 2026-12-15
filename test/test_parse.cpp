@@ -4,9 +4,11 @@
 
 #include <doctest.h>
 #include <array>
+#include <cstdint>
 #include <ostream>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <type_traits>
 #include <semver.hpp>
@@ -30,7 +32,7 @@ TEST_CASE("parse") {
       {"1.1.1", {1,1,1}}
     }};
 
-    for (const auto& [version, expected]: versions) {
+    for (const auto& [version, expected] : versions) {
       semver::version result;
       REQUIRE(parse(version, result));
       REQUIRE(result.major() == expected.major);
@@ -46,7 +48,7 @@ TEST_CASE("parse") {
       {"-1.0.0"}
     }};
 
-    for (auto version: versions) {
+    for (auto version : versions) {
       semver::version result;
       REQUIRE_FALSE(parse(version, result));
     }
@@ -59,7 +61,7 @@ TEST_CASE("parse") {
       {"01.0.0"}
     }};
 
-    for (auto version: versions) {
+    for (auto version : versions) {
       semver::version result;
       REQUIRE_FALSE(parse(version, result));
     }
@@ -76,7 +78,7 @@ TEST_CASE("parse") {
       "*"
     }};
 
-    for (auto version: versions) {
+    for (auto version : versions) {
       semver::version result;
       REQUIRE_FALSE(parse(version, result));
     }
@@ -118,7 +120,7 @@ TEST_CASE("parse") {
       {"1.0.1-alpha.5-114-ga2f3905", {1, 0, 1, "alpha.5-114-ga2f3905"}}
     }};
 
-    for (const auto& [version, expected]: versions) {
+    for (const auto& [version, expected] : versions) {
       semver::version result;
       REQUIRE(parse(version, result));
       REQUIRE(result.major() == expected.major);
@@ -140,7 +142,7 @@ TEST_CASE("parse") {
       {"0.0.1+001-meta-info", {0, 0, 1, "001-meta-info"}}
     }};
 
-    for (const auto& [version, expected]: versions) {
+    for (const auto& [version, expected] : versions) {
       semver::version result;
       REQUIRE(parse(version, result));
       REQUIRE(result.major() == expected.major);
@@ -163,7 +165,7 @@ TEST_CASE("parse") {
       {"0.0.1-alpha-beta+001-meta-info", {0, 0, 1, "alpha-beta", "001-meta-info"}}
     }};
 
-    for (const auto& [version, expected]: versions) {
+    for (const auto& [version, expected] : versions) {
       semver::version result;
       REQUIRE(parse(version, result));
       REQUIRE(result.major() == expected.major);
@@ -175,8 +177,7 @@ TEST_CASE("parse") {
   }
 
   SUBCASE("alphanumeric prerelease with embedded digits") {
-    // Regression: identifiers like "PullRequest0434" (letter-then-digit) must
-    // NOT be rejected as leading-zero numeric identifiers (spec §9).
+    // "PullRequest0434" is not a numeric identifier with a leading zero (spec §9).
     semver::version v;
     REQUIRE(parse("0.16.411-PullRequest0434.25+45cf6d2", v));
     REQUIRE(v.major() == 0);
@@ -274,8 +275,8 @@ TEST_CASE("from_chars_result contract") {
   SUBCASE("trailing garbage fails parse") {
     semver::version v;
     REQUIRE_FALSE(semver::parse("1.2.3garbage", v));
-    REQUIRE_FALSE(semver::parse("1.2.3 ",        v)); // trailing space
-    REQUIRE_FALSE(semver::parse("1.2.3.4",        v)); // extra component
+    REQUIRE_FALSE(semver::parse("1.2.3 ",        v));
+    REQUIRE_FALSE(semver::parse("1.2.3.4",        v));
   }
 
   SUBCASE("errc::invalid_argument for structurally malformed input") {
@@ -378,27 +379,86 @@ TEST_CASE("parse malformed identifiers") {
   }
 }
 
-TEST_CASE("prerelease precedence from semver spec \u00a711") {
-  // \u00a711.4: numeric-only identifiers compared as integers; alphanumeric compared
-  // lexically; numeric always has lower precedence than alphanumeric;
-  // more fields > fewer fields when the prefix is equal.
+TEST_CASE("leading zero detection boundary") {
+  SUBCASE("'0' alone is valid (single zero numeric identifier)") {
+    CHECK(valid("1.0.0-0"));
+    CHECK(valid("1.0.0-0.alpha.0"));
+  }
 
+  SUBCASE("'00' is invalid (leading zero in numeric identifier)") {
+    CHECK_FALSE(valid("1.0.0-00"));
+    CHECK_FALSE(valid("1.0.0-00.alpha"));
+    CHECK_FALSE(valid("1.0.0-alpha.00"));
+    CHECK_FALSE(valid("1.2.3-0123"));
+    CHECK_FALSE(valid("1.2.3-0123.0123"));
+  }
+
+  SUBCASE("'0alpha' is valid (alphanumeric, leading zero rule does not apply)") {
+    CHECK(valid("1.0.0-0alpha"));
+    CHECK(valid("1.0.0-0alpha.1"));
+  }
+
+  SUBCASE("'01b' is valid (alphanumeric)") {
+    CHECK(valid("1.2.3-01b"));
+  }
+
+  SUBCASE("long purely-numeric identifier with leading zero is rejected") {
+    std::string s = "1.0.0-0";
+    s.append(100, '1');
+    CHECK_FALSE(valid(s));
+  }
+
+  SUBCASE("long alphanumeric identifier with leading '0' is valid") {
+    std::string s = "1.0.0-0";
+    s.append(100, 'a');
+    CHECK(valid(s));
+  }
+}
+
+TEST_CASE("validate_prerelease_tag contract via parse") {
+  SUBCASE("empty dot-separated identifiers are invalid") {
+    CHECK_FALSE(valid("1.0.0-.1"));
+    CHECK_FALSE(valid("1.0.0-1."));
+    CHECK_FALSE(valid("1.0.0-1..2"));
+  }
+
+  SUBCASE("invalid characters in prerelease are rejected") {
+    CHECK_FALSE(valid("1.0.0-alpha!"));
+    CHECK_FALSE(valid("1.0.0-alpha@beta"));
+    CHECK_FALSE(valid("1.0.0-1.2.3.#"));
+  }
+
+  SUBCASE("hyphens inside identifier are valid (spec §9)") {
+    CHECK(valid("1.0.0-alpha-beta"));
+    CHECK(valid("1.0.0-a-b.c-d.1"));
+    CHECK(valid("1.0.0----RC-SNAPSHOT.12.9.1--.12"));
+  }
+
+  SUBCASE("purely alphanumeric with digits only and no leading zero is valid") {
+    CHECK(valid("1.0.0-1"));
+    CHECK(valid("1.0.0-0"));
+    CHECK(valid("1.0.0-10"));
+    CHECK(valid("1.0.0-999"));
+  }
+}
+
+TEST_CASE("prerelease precedence from semver spec §11") {
   SUBCASE("numeric identifiers compared as integers, not strings") {
-    // \"9\" > \"10\" lexicographically, but 9 < 10 as integers
+    // Numeric identifiers compare by value, not lexicographically.
     semver::version v9, v10;
     REQUIRE(semver::parse("1.0.0-9",  v9));
     REQUIRE(semver::parse("1.0.0-10", v10));
     REQUIRE(v9 < v10);
   }
 
-  SUBCASE("numeric identifier always less than alphanumeric (\u00a711.4.1)") {
+  SUBCASE("numeric identifier always less than alphanumeric (§11.4.1)") {
     semver::version vnum, valpha;
     REQUIRE(semver::parse("1.0.0-1",     vnum));
     REQUIRE(semver::parse("1.0.0-alpha", valpha));
     REQUIRE(vnum < valpha);
   }
 
-  SUBCASE("fewer fields < more fields when prefix equal (\u00a711.4.4)") {
+  SUBCASE("fewer fields < more fields when prefix equal (§11.4.4)") {
     semver::version vfew, vmore;
     REQUIRE(semver::parse("1.0.0-alpha",   vfew));
     REQUIRE(semver::parse("1.0.0-alpha.1", vmore));
@@ -703,6 +763,24 @@ TEST_CASE("from_chars partial parse semantics") {
     REQUIRE(r.ptr == input.data());
     REQUIRE(v.to_string() == "2.3.4");
   }
+
+  SUBCASE("the length limit applies to the whole buffer, not to the prefix") {
+    std::string input = "1.2.3 ";
+    input.resize(SEMVER_MAX_INPUT_LENGTH + 1, 'x');
+
+    version<> v;
+    REQUIRE(semver::parse("2.3.4", v));
+    const auto r = semver::from_chars(input.data(), input.data() + input.size(), v);
+    REQUIRE_FALSE(r);
+    REQUIRE(r.ec == std::errc::value_too_large);
+    REQUIRE(r.ptr == input.data());
+    REQUIRE(v.to_string() == "2.3.4");
+
+    const auto limited = semver::from_chars(input.data(), input.data() + semver::max_input_length, v);
+    REQUIRE(limited);
+    REQUIRE(limited.ptr == input.data() + 5);
+    REQUIRE(v.to_string() == "1.2.3");
+  }
 }
 
 TEST_CASE("from_chars agrees with strict parsing of the longest prefix") {
@@ -836,119 +914,87 @@ TEST_CASE("from_string") {
   }
 }
 
-TEST_CASE("coerce") {
-  SUBCASE("full version is unchanged") {
-    const auto v = semver::coerce("1.2.3");
-    REQUIRE(v.has_value());
-    REQUIRE(v->major() == 1);
-    REQUIRE(v->minor() == 2);
-    REQUIRE(v->patch() == 3);
-  }
-
-  SUBCASE("missing patch filled with 0") {
-    const auto v = semver::coerce("1.2");
-    REQUIRE(v.has_value());
-    REQUIRE(v->major() == 1);
-    REQUIRE(v->minor() == 2);
-    REQUIRE(v->patch() == 0);
-  }
-
-  SUBCASE("missing minor and patch filled with 0") {
-    const auto v = semver::coerce("1");
-    REQUIRE(v.has_value());
-    REQUIRE(v->major() == 1);
-    REQUIRE(v->minor() == 0);
-    REQUIRE(v->patch() == 0);
-  }
-
-  SUBCASE("v prefix is stripped") {
-    const auto v = semver::coerce("v1.2.3");
-    REQUIRE(v.has_value());
-    REQUIRE(v->major() == 1);
-    REQUIRE(v->minor() == 2);
-    REQUIRE(v->patch() == 3);
-  }
-
-  SUBCASE("V prefix is stripped") {
-    const auto v = semver::coerce("V2.0");
-    REQUIRE(v.has_value());
-    REQUIRE(v->major() == 2);
-    REQUIRE(v->minor() == 0);
-    REQUIRE(v->patch() == 0);
-  }
-
-  SUBCASE("pre-release tag is preserved") {
-    const auto v = semver::coerce("1.2.3-beta.1");
-    REQUIRE(v.has_value());
-    REQUIRE(v->prerelease_tag() == "beta.1");
-  }
-
-  SUBCASE("build metadata is preserved") {
-    const auto v = semver::coerce("1.2.3+build.42");
-    REQUIRE(v.has_value());
-    REQUIRE(v->build_metadata() == "build.42");
-  }
-
-  SUBCASE("no leading digits returns nullopt") {
-    REQUIRE_FALSE(semver::coerce("not-a-version").has_value());
-  }
-
-  SUBCASE("empty string returns nullopt") {
-    REQUIRE_FALSE(semver::coerce("").has_value());
-  }
-
-  SUBCASE("input over configured maximum returns nullopt") {
-    const std::string input(SEMVER_MAX_INPUT_LENGTH + 1, '1');
-    REQUIRE_FALSE(semver::coerce(input).has_value());
+TEST_CASE("coerce normalizes prefixes, components and qualifiers") {
+  struct row { std::string_view input, expected; };
+  constexpr row cases[] = {
+    {"1.2.3", "1.2.3"}, {"1.2", "1.2.0"}, {"1", "1.0.0"},
+    {"v1.2.3", "1.2.3"}, {"V2.0", "2.0.0"},
+    {"1.2.3-beta.1", "1.2.3-beta.1"}, {"1.2.3+build.42", "1.2.3+build.42"},
+    {"01.2.3", "1.2.3"}, {"1.02.3", "1.2.3"}, {"1.2.03", "1.2.3"},
+    {"v01.2", "1.2.0"}, {"001", "1.0.0"}, {"1.02", "1.2.0"},
+    {"1.", "1.0.0"}, {"1.2.", "1.2.0"}, {"1.2.3.4", "1.2.3"}, {"1.2.3garbage", "1.2.3"},
+    {"01.02.03-alpha.1", "1.2.3-alpha.1"},
+    {"=1.2.3", "1.2.3"}, {"= 1.2.3", "1.2.3"}, {"=v1.2.3", "1.2.3"},
+    {"= v1.2.3", "1.2.3"}, {"  =1.2.3", "1.2.3"}, {"=01.02.03", "1.2.3"},
+    {"=1", "1.0.0"}, {"=1.2", "1.2.0"}, {"=1.2.3-alpha.1", "1.2.3-alpha.1"},
+    {"1.0.0-01", "1.0.0"}, {"1.2.3-0123", "1.2.3"},
+    {"1.2.3-alpha.", "1.2.3"}, {"1.2.3-alpha..1", "1.2.3"},
+    {"1.2.3-", "1.2.3"}, {"1.2.3+", "1.2.3"}, {"1.2.3-alpha+", "1.2.3"},
+    {"1.2.3-alpha.1", "1.2.3-alpha.1"},
+  };
+  for (const auto& c : cases) {
+    CAPTURE(c.input);
+    const auto v = coerce(c.input);
+    REQUIRE(v);
+    CHECK(v->to_string() == c.expected);
   }
 }
 
-TEST_CASE("clean") {
-  SUBCASE("plain version passes through") {
-    const auto v = semver::clean("1.2.3");
-    REQUIRE(v.has_value());
-    REQUIRE(v->major() == 1);
-    REQUIRE(v->minor() == 2);
-    REQUIRE(v->patch() == 3);
+TEST_CASE("coerce rejects invalid input and overflow") {
+  for (const auto text : {"", "abc", "not-a-version", "==1.2.3", "=", "=abc",
+      "18446744073709551616.0.0", "1.18446744073709551616.0", "1.2.18446744073709551616"}) {
+    CAPTURE(text);
+    CHECK_FALSE(coerce(text));
   }
+  for (const auto text : {"256.0.0", "1.256.0", "1.2.256"}) {
+    CAPTURE(text);
+    CHECK_FALSE(coerce<std::uint8_t>(text));
+  }
+  CHECK_FALSE(coerce(std::string(SEMVER_MAX_INPUT_LENGTH + 1, '1')));
+}
 
-  SUBCASE("leading = stripped") {
-    const auto v = semver::clean("=1.2.3");
-    REQUIRE(v.has_value());
-    REQUIRE(v->major() == 1);
-  }
+TEST_CASE("coerce limits the raw input before normalization") {
+  SUBCASE("valid shorthand qualifiers at the raw input limit are preserved") {
+    std::string prerelease{"1-"};
+    prerelease.append(max_input_length - prerelease.size(), 'a');
+    REQUIRE(prerelease.size() == max_input_length);
+    const auto prerelease_version = coerce(prerelease);
+    REQUIRE(prerelease_version.has_value());
+    REQUIRE(prerelease_version->prerelease_tag().size() == max_input_length - 2);
 
-  SUBCASE("leading =v stripped") {
-    const auto v = semver::clean("=v1.2.3");
-    REQUIRE(v.has_value());
-    REQUIRE(v->major() == 1);
-    REQUIRE(v->minor() == 2);
-    REQUIRE(v->patch() == 3);
+    std::string build{"1+"};
+    build.append(max_input_length - build.size(), 'b');
+    REQUIRE(build.size() == max_input_length);
+    const auto build_version = coerce(build);
+    REQUIRE(build_version.has_value());
+    REQUIRE(build_version->build_metadata().size() == max_input_length - 2);
   }
+}
 
-  SUBCASE("leading v stripped") {
-    const auto v = semver::clean("v1.2.3-alpha");
-    REQUIRE(v.has_value());
-    REQUIRE(v->prerelease_tag() == "alpha");
+TEST_CASE("clean strips wrappers and parses strictly") {
+  struct row { std::string_view input, expected; };
+  constexpr row cases[] = {
+    {"1.2.3", "1.2.3"}, {"=1.2.3", "1.2.3"}, {"=v1.2.3", "1.2.3"},
+    {"v1.2.3-alpha", "1.2.3-alpha"}, {"  1.2.3  ", "1.2.3"},
+    {"  =v1.2.3  ", "1.2.3"}, {"  = v1.2.3  ", "1.2.3"},
+    {"v1.2.3+build.42", "1.2.3+build.42"}, {"1.2.3-alpha.1+build", "1.2.3-alpha.1+build"},
+  };
+  for (const auto& c : cases) {
+    CAPTURE(c.input);
+    const auto v = clean(c.input);
+    REQUIRE(v);
+    CHECK(v->to_string() == c.expected);
   }
+  for (const auto text : {"1", "1.2", "~1.2.3", ">=1.2.3", "==1.2.3"}) {
+    CAPTURE(text);
+    CHECK_FALSE(clean(text));
+  }
+}
 
-  SUBCASE("surrounding whitespace stripped") {
-    const auto v = semver::clean("  1.2.3  ");
-    REQUIRE(v.has_value());
-    REQUIRE(v->patch() == 3);
-  }
-
-  SUBCASE("incomplete version returns nullopt") {
-    REQUIRE_FALSE(semver::clean("1.2").has_value());
-  }
-
-  SUBCASE("tilde range returns nullopt") {
-    REQUIRE_FALSE(semver::clean("~1.2.3").has_value());
-  }
-
-  SUBCASE("double equals returns nullopt") {
-    REQUIRE_FALSE(semver::clean("==1.2.3").has_value());
-  }
+TEST_CASE("clean rejects over-limit input before trimming") {
+  std::string input(SEMVER_MAX_INPUT_LENGTH + 1, ' ');
+  input.replace(input.size() - 5, 5, "1.2.3");
+  CHECK_FALSE(clean(input));
 }
 
 TEST_CASE("parse() leaves output unchanged on failure") {
@@ -963,10 +1009,10 @@ TEST_CASE("parse() leaves output unchanged on failure") {
   }
 
   SUBCASE("default-constructed version (0.1.0) unchanged after failure") {
-    version<> v; // 0.1.0 per default constructor
+    version<> v;
     REQUIRE_FALSE(parse("", v));
     REQUIRE(v.major() == 0);
-    REQUIRE(v.minor() == 1); // default is 0.1.0, not 0.0.0
+    REQUIRE(v.minor() == 1);
     REQUIRE(v.patch() == 0);
   }
 
@@ -977,5 +1023,104 @@ TEST_CASE("parse() leaves output unchanged on failure") {
     REQUIRE(v.major() == 1);
     REQUIRE(v.minor() == 2);
     REQUIRE(v.patch() == 3);
+  }
+}
+
+TEST_CASE("parse replaces every part of a filled output") {
+  version<> v{7, 8, 9, "sentinel", "keep"};
+  REQUIRE(parse("1.2.3", v));
+  CHECK(v.to_string() == "1.2.3");
+  REQUIRE(parse("1.2.3-rc.1+exp", v));
+  CHECK(v.to_string() == "1.2.3-rc.1+exp");
+  const std::string_view text = "4.5.6+b";
+  REQUIRE(from_chars(text.data(), text.data() + text.size(), v));
+  CHECK(v.to_string() == "4.5.6+b");
+  REQUIRE(from_chars(text.data(), text.data() + 5, v));
+  CHECK(v.to_string() == "4.5.6");
+}
+
+TEST_CASE("parse input may be a tag of the output") {
+  // A prerelease or build tag is itself a valid input only when it looks like a version, as in these rows.
+  struct row {
+    std::string_view prerelease;
+    std::string_view build;
+    bool from_prerelease;
+    std::string_view expected;
+  };
+  constexpr row cases[] = {
+    {"1.2.3-a.b", "x", true, "1.2.3-a.b"},
+    {"1.2.3-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "", true, "1.2.3-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+    {"rc", "1.2.3-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", false, "1.2.3-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+    {"", "1.2.3", false, "1.2.3"},
+  };
+  for (const auto& c : cases) {
+    CAPTURE(c.prerelease);
+    CAPTURE(c.build);
+    version<> strict{4, 5, 6, c.prerelease, c.build};
+    const auto strict_text = c.from_prerelease ? strict.prerelease_tag() : strict.build_metadata();
+    const auto parsed = parse(strict_text, strict);
+    CHECK(parsed.ec == std::errc{});
+    CHECK(parsed.ptr == strict_text.data() + strict_text.size());
+    CHECK(strict.to_string() == c.expected);
+
+    version<> prefix{4, 5, 6, c.prerelease, c.build};
+    const auto prefix_text = c.from_prerelease ? prefix.prerelease_tag() : prefix.build_metadata();
+    const auto result = from_chars(prefix_text.data(), prefix_text.data() + prefix_text.size(), prefix);
+    CHECK(result.ec == std::errc{});
+    CHECK(result.ptr == prefix_text.data() + prefix_text.size());
+    CHECK(prefix.to_string() == c.expected);
+  }
+
+  SUBCASE("an invalid tag leaves the output unchanged") {
+    version<> leading_zero{4, 5, 6, "rc", "01.2.3"};
+    const auto zero_text = leading_zero.build_metadata();
+    const auto parsed = parse(zero_text, leading_zero);
+    CHECK(parsed.ec == std::errc::invalid_argument);
+    CHECK(parsed.ptr == zero_text.data() + 1);
+    CHECK(leading_zero.to_string() == "4.5.6-rc+01.2.3");
+    const auto prefix = from_chars(zero_text.data(), zero_text.data() + zero_text.size(), leading_zero);
+    CHECK(prefix.ec == std::errc::invalid_argument);
+    CHECK(leading_zero.to_string() == "4.5.6-rc+01.2.3");
+
+    version<> extra{4, 5, 6, "rc", "1.2.3.4"};
+    const auto extra_text = extra.build_metadata();
+    const auto strict = parse(extra_text, extra);
+    CHECK(strict.ec == std::errc::invalid_argument);
+    CHECK(strict.ptr == extra_text.data() + 5);
+    CHECK(extra.to_string() == "4.5.6-rc+1.2.3.4");
+    const auto longest = from_chars(extra_text.data(), extra_text.data() + extra_text.size(), extra);
+    CHECK(longest.ec == std::errc{});
+    CHECK(longest.ptr == extra_text.data() + 5);
+    CHECK(extra.to_string() == "1.2.3");
+  }
+}
+
+TEST_CASE("strict and prefix parsing keep their distinct error positions") {
+  struct row {
+    std::string_view input;
+    std::errc parse_error;
+    std::size_t parse_offset;
+    std::errc prefix_error;
+    std::size_t prefix_offset;
+    std::string_view prefix_text;
+  };
+  constexpr row cases[] = {
+    {"256.0.0", std::errc::result_out_of_range, 2, std::errc::result_out_of_range, 7, ""},
+    {"1.2.3-alpha..1", std::errc::invalid_argument, 12, std::errc{}, 11, "1.2.3-alpha"},
+  };
+  for (const auto& c : cases) {
+    CAPTURE(c.input);
+    INFO("component types: uint8_t/uint8_t/uint8_t");
+    semver::version<std::uint8_t> strict{7, 8, 9, "sentinel", "keep"};
+    const auto parsed = semver::parse(c.input, strict);
+    CHECK(parsed.ec == c.parse_error);
+    CHECK(parsed.ptr == c.input.data() + c.parse_offset);
+    CHECK(strict.to_string() == "7.8.9-sentinel+keep");
+
+    semver::version<std::uint8_t> prefix{7, 8, 9, "sentinel", "keep"};
+    const auto result = semver::from_chars(c.input.data(), c.input.data() + c.input.size(), prefix);
+    CHECK(result.ec == c.prefix_error);
+    CHECK(result.ptr == c.input.data() + c.prefix_offset);
+    CHECK(prefix.to_string() == (c.prefix_error == std::errc{} ? c.prefix_text : "7.8.9-sentinel+keep"));
   }
 }
