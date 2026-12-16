@@ -82,7 +82,8 @@ void exercise(const char* name, Make make, Operation operation, Unchanged unchan
         require(threw, name, "bad_alloc was not propagated");
         require(observed == failure + 1, name, "wrong allocation failed");
         require(unchanged(output), name, "output changed after bad_alloc");
-        require(live_count == 0, name, "failed parse leaked temporary storage");
+        // One tag may retain its allocation until output is destroyed.
+        require(live_count <= 1, name, "failed parse leaked temporary storage");
       }
     }
     require(live_count == 0, name, "destroyed output leaked storage");
@@ -129,7 +130,8 @@ int main() {
   const std::string tag(80, 'a');
   const std::string meta(80, 'b');
   const std::string text = "1.2.3-" + tag + "+" + meta;
-  const semver::version<> sentinel{7, 8, 9, meta, tag};
+  // Both replacement tags outgrow the sentinel's strings.
+  const semver::version<> sentinel{7, 8, 9, "s", "k"};
   const auto original = sentinel.to_string();
   const auto make_version = [&] { return sentinel; };
   const auto unchanged_version = [&](const auto& v) { return v.to_string() == original; };
@@ -145,9 +147,37 @@ int main() {
   exercise("from_chars prefix recovery", make_version,
     [&](auto& v) { return semver::from_chars(malformed.data(), malformed.data() + malformed.size(), v); }, unchanged_version,
     [&](auto result, const auto& v) { return result && result.ptr == malformed.data() + text.size() && v.to_string() == text; });
-  exercise("parse invalid suffix", make_version,
-    [&](auto& v) { return semver::parse(malformed, v); }, unchanged_version,
-    [&](auto result, const auto& v) { return result.ec == std::errc::invalid_argument && unchanged_version(v); });
+  current_case = "parse invalid suffix";
+  {
+    auto v = make_version();
+    calls = 0;
+    armed = true;
+    const auto result = semver::parse(malformed, v);
+    armed = false;
+    require(calls == 0, current_case, "rejected input allocated");
+    require(result.ec == std::errc::invalid_argument && result.ptr == malformed.data() + malformed.size() && unchanged_version(v), current_case, "wrong result");
+  }
+  // The unshared tag strings have enough capacity for both new values.
+  current_case = "reparse into reserved tags";
+  {
+    semver::version<> v{7, 8, 9, meta, tag};
+    calls = 0;
+    armed = true;
+    const bool parsed = semver::parse(text, v) && semver::from_chars(text.data(), text.data() + text.size(), v) && semver::parse("1.2.3", v);
+    armed = false;
+    require(calls == 0, current_case, "reparse allocated");
+    require(parsed && v.to_string() == "1.2.3", current_case, "wrong result");
+  }
+  current_case = "valid";
+  {
+    calls = 0;
+    armed = true;
+    const bool accepted = semver::valid(text) && !semver::valid(malformed);
+    armed = false;
+    require(calls == 0, current_case, "validation allocated");
+    require(accepted, current_case, "wrong result");
+  }
+  require(live_count == 0, "no-allocation cases", "leaked storage");
 
   const auto old_range = "=" + original.substr(0, original.find('+'));
   const auto input = ">=1.2.3-" + tag + " <2.0.0 !=1.5.0 || =3.0.0-" + tag;
@@ -178,6 +208,20 @@ int main() {
       return result && result.ptr == input.data() + input.size() && !rs.contains(sentinel) &&
         rs.contains(witnesses[1]) && !rs.contains(witnesses[2]) && rs.contains(witnesses[3]) && rs.contains(witnesses[5]);
     });
+  // A later invalid branch must still reject an earlier match without allocating.
+  current_case = "satisfies";
+  {
+    const auto long_pre = semver::from_string("1.2.3-" + tag);
+    const auto late_invalid = "=1.2.3-" + tag + " || >=1.2.3-" + tag + " <2 || x.y";
+    calls = 0;
+    armed = true;
+    const bool accepted = semver::satisfies(long_pre, input) && !semver::satisfies(sentinel, input) &&
+      semver::satisfies(witnesses[3], input, semver::prerelease_policy::include) && !semver::satisfies(long_pre, late_invalid);
+    armed = false;
+    require(calls == 0, current_case, "satisfies allocated");
+    require(accepted, current_case, "wrong result");
+  }
+
   const auto invalid_range = input + " || >=";
   exercise("parse invalid OR branch", make_range,
     [&](auto& rs) { return semver::parse(invalid_range, rs); }, unchanged_range,

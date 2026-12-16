@@ -15,6 +15,8 @@ semver::version<const unsigned> v;
 semver::version<std::uint32_t, signed char> v;
 #elif SEMVER_COMPILE_FAIL_CASE == 5
 semver::version<std::uint32_t, std::uint32_t, double> v;
+#elif SEMVER_COMPILE_FAIL_CASE == 6
+const bool v = semver::valid<int>("1.2.3");
 #else
 #  error "unknown SEMVER_COMPILE_FAIL_CASE"
 #endif

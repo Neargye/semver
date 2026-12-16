@@ -172,9 +172,9 @@ TEST_CASE("direct construction validates component conversions") {
   }
 
   SUBCASE("values outside explicit component storage are rejected") {
-    CHECK_THROWS_AS((semver::version<std::uint8_t>(256, 2, 3)), std::out_of_range);
-    CHECK_THROWS_AS((semver::version<std::uint8_t>(1, 256, 3)), std::out_of_range);
-    CHECK_THROWS_AS((semver::version<std::uint8_t>(1, 2, -3)), std::out_of_range);
+    CHECK_THROWS_WITH_AS((semver::version<std::uint8_t>(256, 2, 3)), "semver: major out of range", std::out_of_range);
+    CHECK_THROWS_WITH_AS((semver::version<std::uint8_t>(1, 256, 3)), "semver: minor out of range", std::out_of_range);
+    CHECK_THROWS_WITH_AS((semver::version<std::uint8_t>(1, 2, -3)), "semver: patch out of range", std::out_of_range);
     CHECK_THROWS_AS((semver::version<>(std::numeric_limits<std::uint64_t>::max(), 2, 3)), std::out_of_range);
   }
 
@@ -211,6 +211,7 @@ TEST_CASE("version copy and move preserve public state") {
   static_assert(std::is_copy_assignable_v<semver::version<>>);
   static_assert(std::is_move_constructible_v<semver::version<>>);
   static_assert(std::is_move_assignable_v<semver::version<>>);
+  static_assert(std::is_nothrow_default_constructible_v<semver::version<>>);
   static_assert(std::is_nothrow_move_constructible_v<semver::version<>>);
   static_assert(std::is_nothrow_move_assignable_v<semver::version<>>);
 

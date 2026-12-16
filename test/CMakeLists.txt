@@ -143,6 +143,7 @@ make_compile_fail_test(signed-component 2 "semver: I1 must be an unsigned integr
 make_compile_fail_test(cv-component 3 "semver: I1 must be an unsigned integral type")
 make_compile_fail_test(char-minor 4 "semver: I2 must be an unsigned integral type")
 make_compile_fail_test(floating-patch 5 "semver: I3 must be an unsigned integral type")
+make_compile_fail_test(signed-valid 6 "semver: I1, I2, and I3 must be unsigned integral types")
 
 if("cxx_std_20" IN_LIST CMAKE_CXX_COMPILE_FEATURES)
     make_config_test(${PROJECT_NAME}-config-cpp20.t 20 SEMVER_TEST_LEGACY_OPTIONAL)
