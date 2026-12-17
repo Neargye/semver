@@ -11,6 +11,7 @@
 #include <ostream>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 #include <semver.hpp>
@@ -691,7 +692,11 @@ TEST_CASE("range utility candidates agree with bounded exhaustive search") {
     ">0.0.0 <0.0.1", ">0.0.0-0 <0.0.0", ">0.0.0-alpha <0.0.0-beta",
     ">=0.0.0 !=0.0.0 <0.0.2", ">=1 <3 !=2.0.0",
     "~0", "~1", "~1.2", "~1.2.3", "^0", "^0.0.3", "^0.2.3", "^1.2.3",
-    "0 || 2", ">=0 <1 || >=2 <3", ">4.4.4"
+    "0 || 2", ">=0 <1 || >=2 <3", ">4.4.4",
+    "1.x.x", ">=1.x", "<2.*", ">*", "<*", "<=*", "^*", "^0.x", "~1.2.x",
+    ">0", ">1", ">1.2", ">4.4", "<=0", "<=1", "<=1.2", "=0", "=1.2", ">1.x <=3",
+    "1.2.3 - 2", "0 - 0.0.0", "1 - 1.2.3-alpha", "0.0.0-alpha - 1", "* - 1.2", "4.4.4 - *", "2 - 1", "0 - 1 || 3 - 3.1",
+    "v1.2.3", ">=1.2.3-alpha+b", "v0 - v1.2.3+b"
   };
   constexpr std::array<std::string_view, 15> prereleases{{
     "", "0", "0.0", "0.0.0", "1", "1.0",
@@ -904,7 +909,7 @@ TEST_CASE("documented differences from node-semver") {
   SUBCASE("forms that node-semver accepts are rejected") {
     semver::range_set<> rs;
     REQUIRE(semver::parse("1.2.3", rs));
-    for (const auto text : {"", " ", "1.2.3 ||", "~=1.2", "> =1.2.3", "1.x.x", "*.*.*", "1.2+b", "1.2.3-alpha+build"}) {
+    for (const std::string_view text : {"", " ", "1.2.3 ||", "^==1.2", ">= =1.2", "~1.x.3", "1.x.x-alpha", "1.2+b", "1.x+b", "vx", "vv1.2.3", "v=1", "=v=1"}) {
       CAPTURE(text);
       CHECK(semver::parse(text, rs).ec == std::errc::invalid_argument);
     }
@@ -918,11 +923,14 @@ TEST_CASE("documented differences from node-semver") {
   SUBCASE("caret and tilde keep their include lower bounds") {
     CHECK(range("^0.2.3").contains(ver("0.2.3-alpha"), include));
     CHECK(range("^0.0.1").contains(ver("0.0.1-alpha"), include));
+    CHECK(range("^v0.2.3+build").contains(ver("0.2.3-alpha"), include));
     CHECK_FALSE(range("^1.2.3").contains(ver("1.2.3-alpha"), include));
     CHECK_FALSE(range("~1.2").contains(ver("1.2.0-alpha"), include));
     CHECK_FALSE(range("~1").contains(ver("1.0.0-alpha"), include));
+    CHECK_FALSE(range("~1.2.x").contains(ver("1.2.0-alpha"), include));
     CHECK_FALSE(range("~0").contains(ver("0.0.0-alpha"), include));
     CHECK_FALSE(range("~0.0").contains(ver("0.0.0-alpha"), include));
+    CHECK_FALSE(range("~v1.2").contains(ver("1.2.0-alpha"), include));
     CHECK(semver::min_version(range("~1.2"), include) == ver("1.2.0"));
     CHECK(semver::min_version(range("^0.2.3"), include) == ver("0.2.3-0"));
     // The default policy has the same bounds without prereleases.
@@ -996,3 +1004,30 @@ TEST_CASE("range bounds own long prereleases after parsing and relocation") {
   const auto moved = std::move(range);
   check(moved);
 }
+
+#if defined(__SIZEOF_INT128__)
+// Answers equal the std::uint64_t ones. A template: strict GCC before 16 and the MSVC STL skip the body.
+template <typename Wide>
+static void check_wide_component_type() {
+  if constexpr (std::is_unsigned_v<Wide>) {
+    for (const std::string_view text : {"18446744073709551615", "18446744073709551615.x", "1.18446744073709551615", "^18446744073709551615.1.2",
+           "~1.18446744073709551615.3", ">18446744073709551615", "<=18446744073709551615.18446744073709551615", "1.2.18446744073709551615 - 2",
+           "18446744073709551614", "1 - 18446744073709551615", "18446744073709551616", "^1.2.3 || 2.x"}) {
+      CAPTURE(text);
+      const auto wide = semver::try_parse_range<Wide>(text);
+      const auto narrow = semver::try_parse_range<std::uint64_t>(text);
+      REQUIRE(wide.has_value() == narrow.has_value());
+      if (wide) {
+        CHECK(wide->to_string() == narrow->to_string());
+        const auto max = (std::numeric_limits<std::uint64_t>::max)();
+        for (const auto major : {std::uint64_t{1}, max - 1, max})
+          CHECK(wide->contains(semver::version<Wide>{major, 0u, 0u}) == narrow->contains(semver::version<std::uint64_t>{major, 0u, 0u}));
+      }
+    }
+  }
+}
+
+TEST_CASE("a component type wider than 64 bits has the 64-bit limits of range text") {
+  check_wide_component_type<__uint128_t>();
+}
+#endif

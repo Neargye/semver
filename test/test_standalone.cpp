@@ -49,8 +49,9 @@ static_assert(SEMVER_HAS_CONSTEXPR_CORE || !SEMVER_HAS_CONSTEVAL_LITERAL);
 
 static_assert(semver::max_input_length == 16);
 
-// The stream operator must compile with semver.hpp as the only include.
+// Both stream operators must compile with semver.hpp as the only include.
 template std::ostream& semver::operator<<(std::ostream&, const semver::version<>&);
+template std::ostream& semver::operator<<(std::ostream&, const semver::range_set<>&);
 
 int main() {
   semver::version<> v;
