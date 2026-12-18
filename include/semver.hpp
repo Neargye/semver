@@ -514,6 +514,14 @@ namespace semver {
   template <typename T1, typename T2, typename T3, detail::enable_if_component_sources_t<T1, T2, T3> = 0>
   version(T1, T2, T3, std::string_view, std::string_view) -> version<detail::deduced_component_t<T1>, detail::deduced_component_t<T2>, detail::deduced_component_t<T3>>;
 
+  template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1, typename T1, typename T2, typename T3, detail::enable_if_component_sources_t<T1, T2, T3> = 0>
+  [[nodiscard]] SEMVER_CONSTEXPR_OPTIONAL std::optional<version<I1, I2, I3>> try_make(T1 major, T2 minor, T3 patch, std::string_view prerelease = {}, std::string_view build = {}) {
+    if (!detail::version_components_in_range<I1, I2, I3>(major, minor, patch) || !detail::validate_prerelease_tag(prerelease) || !detail::validate_build_metadata(build))
+      return std::nullopt;
+
+    return version<I1, I2, I3>{static_cast<I1>(major), static_cast<I2>(minor), static_cast<I3>(patch), prerelease, build};
+  }
+
   struct from_chars_result {
     const char* ptr;
     std::errc ec;
@@ -531,6 +539,11 @@ namespace semver {
   enum class prerelease_policy : std::uint8_t {
     exclude, // a prerelease matches only a comparator with a prerelease on the same M.m.p
     include  // disables the prerelease filter
+  };
+
+  enum class coerce_mode : std::uint8_t {
+    start, // at the start of the text, after whitespace and = or v prefixes
+    search // at each number in the text, until one gives a version that fits the component types
   };
 
   enum class version_change : std::uint8_t {
@@ -567,7 +580,7 @@ constexpr bool is_space(char c) noexcept {
 }
 
 constexpr void trim_leading_spaces(std::string_view& str) noexcept {
-  while (!str.empty() && str.front() == ' ')
+  while (!str.empty() && is_space(str.front()))
     str.remove_prefix(1);
 }
 
@@ -1022,16 +1035,11 @@ template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
   return v;
 }
 
-// Accepts =/v prefixes, missing components, and leading zeros.
-template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
-[[nodiscard]] SEMVER_CONSTEXPR_OPTIONAL std::optional<version<I1, I2, I3>> coerce(std::string_view str) {
-  if (str.size() > max_input_length)
-    return std::nullopt;
+namespace detail {
 
-  detail::strip_version_prefixes(str);
-  if (str.empty() || !detail::is_digit(str.front()))
-    return std::nullopt;
-
+// str starts with a digit. With search, a minor or patch that does not fit ends the version, as in node-semver.
+template <typename I1, typename I2, typename I3>
+SEMVER_CONSTEXPR_OPTIONAL std::optional<version<I1, I2, I3>> coerce_at(std::string_view str, bool search) {
   const auto* p = str.data();
   const auto* end = str.data() + str.size();
   bool component_overflow = false;
@@ -1055,29 +1063,28 @@ template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
   };
 
   std::uint64_t maj = 0, min_v = 0, pat = 0;
-  if (!parse_component(maj))
+  if (!parse_component(maj) || !version_components_in_range<I1, I2, I3>(maj, 0, 0))
     return std::nullopt;
 
   if (p < end && *p == '.') {
     const auto* saved = p++;
-    if (!parse_component(min_v)) {
-      if (component_overflow)
+    const bool has_minor = parse_component(min_v);
+    if (!has_minor || !version_components_in_range<I1, I2, I3>(maj, min_v, 0)) {
+      if (!search && (has_minor || component_overflow))
         return std::nullopt;
       p = saved;
       min_v = 0;
     } else if (p < end && *p == '.') {
       const auto* saved2 = p++;
-      if (!parse_component(pat)) {
-        if (component_overflow)
+      const bool has_patch = parse_component(pat);
+      if (!has_patch || !version_components_in_range<I1, I2, I3>(maj, min_v, pat)) {
+        if (!search && (has_patch || component_overflow))
           return std::nullopt;
         p = saved2;
         pat = 0;
       }
     }
   }
-
-  if (!detail::version_components_in_range<I1, I2, I3>(maj, min_v, pat))
-    return std::nullopt;
 
   version<I1, I2, I3> result{static_cast<I1>(maj), static_cast<I2>(min_v), static_cast<I3>(pat)};
 
@@ -1103,6 +1110,39 @@ template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
   }
 
   return result;
+}
+
+} // namespace detail
+
+// Accepts =/v prefixes, missing components, and leading zeros.
+template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
+[[nodiscard]] SEMVER_CONSTEXPR_OPTIONAL std::optional<version<I1, I2, I3>> coerce(std::string_view str) {
+  if (str.size() > max_input_length)
+    return std::nullopt;
+
+  detail::strip_version_prefixes(str);
+  if (str.empty() || !detail::is_digit(str.front()))
+    return std::nullopt;
+
+  return detail::coerce_at<I1, I2, I3>(str, false);
+}
+
+// search skips a major that does not fit, as node-semver skips numbers over 16 digits.
+template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
+[[nodiscard]] SEMVER_CONSTEXPR_OPTIONAL std::optional<version<I1, I2, I3>> coerce(std::string_view str, coerce_mode mode) {
+  if (mode != coerce_mode::search)
+    return coerce<I1, I2, I3>(str);
+
+  if (str.size() > max_input_length)
+    return std::nullopt;
+
+  for (std::size_t i = 0; i < str.size(); ++i) {
+    if (!detail::is_digit(str[i]) || (i > 0 && detail::is_digit(str[i - 1])))
+      continue;
+    if (auto v = detail::coerce_at<I1, I2, I3>(str.substr(i), true))
+      return v;
+  }
+  return std::nullopt;
 }
 
 template <typename Traits, typename I1, typename I2, typename I3>
@@ -2086,14 +2126,14 @@ template <typename ForwardIt, typename I1, typename I2, typename I3>
   return result;
 }
 
-// Strips outer spaces, one = and one v or V, then parses strictly.
+// Strips outer whitespace, one = and one v or V, then parses strictly.
 template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
 [[nodiscard]] SEMVER_CONSTEXPR_OPTIONAL std::optional<version<I1, I2, I3>> clean(std::string_view str) {
   if (str.size() > max_input_length)
     return std::nullopt;
 
   detail::strip_version_prefixes(str);
-  while (!str.empty() && str.back() == ' ')
+  while (!str.empty() && detail::is_space(str.back()))
     str.remove_suffix(1);
   return try_parse<I1, I2, I3>(str);
 }
@@ -2125,7 +2165,7 @@ namespace std {
   template <typename I1, typename I2, typename I3>
   struct hash<semver::version<I1, I2, I3>> {
     std::size_t operator()(const semver::version<I1, I2, I3>& v) const noexcept {
-      // Ignores build metadata (§10).
+      // Ignores build metadata (§10). Components hash as uint64_t, so equal versions of any types hash equally.
 #if SIZE_MAX > UINT32_MAX
       static constexpr std::size_t hash_combine_constant{0x9e3779b97f4a7c15ULL};
 #else
@@ -2134,9 +2174,9 @@ namespace std {
       static constexpr auto hash_combine = [](std::size_t seed, std::size_t value) noexcept -> std::size_t {
         return seed ^ (value + hash_combine_constant + (seed << 6) + (seed >> 2));
       };
-      auto h = std::hash<I1>{}(v.major());
-      h = hash_combine(h, std::hash<I2>{}(v.minor()));
-      h = hash_combine(h, std::hash<I3>{}(v.patch()));
+      auto h = std::hash<std::uint64_t>{}(v.major());
+      h = hash_combine(h, std::hash<std::uint64_t>{}(v.minor()));
+      h = hash_combine(h, std::hash<std::uint64_t>{}(v.patch()));
       h = hash_combine(h, std::hash<std::string_view>{}(v.prerelease_tag()));
       return h;
     }

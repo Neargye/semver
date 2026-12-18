@@ -61,8 +61,8 @@ int main() {
   const auto result = semver::valid("0.0.1-beta");
   std::cout << std::boolalpha << result << '\n'; // true
 
-  // Git tags and user input: clean trims spaces, "=", and "v", then parses strictly.
-  if (const auto tag = semver::clean(" v1.4.0"))
+  // Git tags and user input: clean trims whitespace, "=", and "v", then parses strictly.
+  if (const auto tag = semver::clean(" v1.4.0\n"))
     std::cout << *tag << '\n'; // 1.4.0
 
   // Partial or zero-padded versions.
@@ -73,4 +73,8 @@ int main() {
   const semver::version<> current{1, 2, 3, "rc.1"};
   if (const auto next = semver::inc(current, semver::version_change::prerelease))
     std::cout << *next << '\n'; // 1.2.3-rc.2
+
+  // Checked construction without exceptions.
+  const auto small = semver::try_make<std::uint8_t>(1, 2, 300);
+  std::cout << small.has_value() << '\n'; // false
 }

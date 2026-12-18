@@ -260,6 +260,16 @@ TEST_CASE("hash") {
     REQUIRE(std::hash<semver::version<>>{}(v1) != std::hash<semver::version<>>{}(v3));
   }
 
+  SUBCASE("equal versions of different component types hash equally") {
+    const semver::version<std::uint8_t> narrow{1, 2, 3, "rc.1", "b"};
+    const semver::version<std::uint64_t, std::uint16_t, std::uint32_t> wide{1, 2, 3, "rc.1"};
+    REQUIRE(narrow == wide);
+    CHECK(std::hash<semver::version<std::uint8_t>>{}(narrow) == std::hash<semver::version<std::uint64_t, std::uint16_t, std::uint32_t>>{}(wide));
+    const semver::version<std::uint64_t> max_major{(std::numeric_limits<std::uint64_t>::max)(), 0, 0};
+    const semver::version<std::uint64_t> max_patch{0, 0, (std::numeric_limits<std::uint64_t>::max)()};
+    CHECK(std::hash<semver::version<std::uint64_t>>{}(max_major) != std::hash<semver::version<std::uint64_t>>{}(max_patch));
+  }
+
   SUBCASE("usable in unordered_map") {
     std::unordered_map<semver::version<>, std::string> map;
     semver::version v;
