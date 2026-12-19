@@ -54,6 +54,7 @@
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <functional>
 #include <ostream>
 #include <limits>
@@ -138,6 +139,16 @@
 #else
 #  define SEMVER_HAS_CONSTEVAL_LITERAL 0
 #endif
+
+// SEMVER_THROW(msg) must be valid in a constexpr function and must never return.
+#if defined(SEMVER_THROW)
+#  define SEMVER_DETAIL_RAISE(exception, msg) do { SEMVER_THROW(msg); } while (false)
+#elif (defined(__cpp_exceptions) || (defined(_MSC_VER) && !defined(__clang__))) && !defined(SEMVER_NOEXCEPTION) // cl also throws without /EH
+#  define SEMVER_DETAIL_RAISE(exception, msg) throw exception
+#else
+#  define SEMVER_DETAIL_RAISE(exception, msg) std::abort()
+#endif
+#define SEMVER_DETAIL_THROW(type, msg) SEMVER_DETAIL_RAISE(type{msg}, msg)
 
 // Avoid system major/minor macros.
 #ifdef major
@@ -402,11 +413,11 @@ namespace semver {
       if constexpr (!is_nothrow_component_cast_v<R, T>) {
         if (!number_in_range<R>(value)) {
           if constexpr (Index == 0)
-            throw std::out_of_range("semver: major out of range");
+            SEMVER_DETAIL_THROW(std::out_of_range, "semver: major out of range");
           else if constexpr (Index == 1)
-            throw std::out_of_range("semver: minor out of range");
+            SEMVER_DETAIL_THROW(std::out_of_range, "semver: minor out of range");
           else
-            throw std::out_of_range("semver: patch out of range");
+            SEMVER_DETAIL_THROW(std::out_of_range, "semver: patch out of range");
         }
       }
       return static_cast<R>(value);
@@ -435,9 +446,9 @@ namespace semver {
     template <typename T1, typename T2, typename T3, detail::enable_if_component_sources_t<T1, T2, T3> = 0>
     SEMVER_CONSTEXPR_CORE version(T1 major, T2 minor, T3 patch, std::string_view prerelease, std::string_view build = {}) : version(major, minor, patch) {
       if (!detail::validate_prerelease_tag(prerelease))
-        throw std::invalid_argument("semver: invalid prerelease identifier");
+        SEMVER_DETAIL_THROW(std::invalid_argument, "semver: invalid prerelease identifier");
       if (!detail::validate_build_metadata(build))
-        throw std::invalid_argument("semver: invalid build metadata");
+        SEMVER_DETAIL_THROW(std::invalid_argument, "semver: invalid build metadata");
 
       prerelease_tag_.assign(prerelease);
       build_metadata_.assign(build);
@@ -459,19 +470,19 @@ namespace semver {
     // bump_* clear the prerelease and build metadata, and throw on overflow.
     [[nodiscard]] SEMVER_CONSTEXPR_CORE version<I1, I2, I3> bump_major() const {
       if (major_ == (std::numeric_limits<I1>::max)()) {
-        throw std::overflow_error("semver: bump_major overflow");
+        SEMVER_DETAIL_THROW(std::overflow_error, "semver: bump_major overflow");
       }
       return version<I1, I2, I3>{static_cast<I1>(major_ + I1{1}), I2{}, I3{}};
     }
     [[nodiscard]] SEMVER_CONSTEXPR_CORE version<I1, I2, I3> bump_minor() const {
       if (minor_ == (std::numeric_limits<I2>::max)()) {
-        throw std::overflow_error("semver: bump_minor overflow");
+        SEMVER_DETAIL_THROW(std::overflow_error, "semver: bump_minor overflow");
       }
       return version<I1, I2, I3>{major_, static_cast<I2>(minor_ + I2{1}), I3{}};
     }
     [[nodiscard]] SEMVER_CONSTEXPR_CORE version<I1, I2, I3> bump_patch() const {
       if (patch_ == (std::numeric_limits<I3>::max)()) {
-        throw std::overflow_error("semver: bump_patch overflow");
+        SEMVER_DETAIL_THROW(std::overflow_error, "semver: bump_patch overflow");
       }
       return version<I1, I2, I3>{major_, minor_, static_cast<I3>(patch_ + I3{1})};
     }
@@ -1030,7 +1041,7 @@ template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
 [[nodiscard]] SEMVER_CONSTEXPR_CORE version<I1, I2, I3> from_string(std::string_view str) {
   version<I1, I2, I3> v;
   if (const auto res = parse(str, v); !res)
-    throw std::system_error(std::make_error_code(res.ec), std::string{str});
+    SEMVER_DETAIL_RAISE((std::system_error{std::make_error_code(res.ec), std::string{str}}), "semver: invalid version");
 
   return v;
 }
@@ -2144,10 +2155,8 @@ inline const version<> library_version{SEMVER_VERSION_MAJOR, SEMVER_VERSION_MINO
 namespace literals {
   consteval version<> operator""_semver(const char* str, std::size_t len) {
     version<> v;
-    const auto result = parse(std::string_view{str, len}, v);
-    if (!result) {
-      throw "invalid semver literal";
-    }
+    if (!parse(std::string_view{str, len}, v))
+      SEMVER_DETAIL_THROW(std::invalid_argument, "semver: invalid semver literal");
     return v;
   }
 } // namespace literals
@@ -2155,6 +2164,8 @@ namespace literals {
 
 } // namespace semver
 
+#undef SEMVER_DETAIL_THROW
+#undef SEMVER_DETAIL_RAISE
 #undef SEMVER_CONSTEXPR_CORE
 #undef SEMVER_CONSTEXPR_OPTIONAL
 #undef SEMVER_DETAIL_CONSTEXPR_MSVC2019
