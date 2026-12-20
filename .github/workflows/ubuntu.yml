@@ -101,7 +101,7 @@ jobs:
           *) flags+=(-Wshadow-all -Wextra-semi -Wcomma) ;;
         esac
         for std in ${{ matrix.compiler.strict }}; do
-          for src in test/test_standalone.cpp example/basic_example.cpp example/range_example.cpp; do
+          for src in test/test_standalone.cpp example/basic_example.cpp example/range_example.cpp example/diagnostics_example.cpp; do
             echo "$CXX -std=$std $src"
             "$CXX" $CXXFLAGS -fsyntax-only "${flags[@]}" -std="$std" -Iinclude "$src"
           done

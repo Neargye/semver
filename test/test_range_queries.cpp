@@ -763,6 +763,7 @@ static_assert(noexcept(std::declval<const semver::range_set<>&>().contains(
   std::declval<const semver::version<std::uint64_t>&>())));
 // libc++ does not declare string_view(const char*) noexcept, so the checks pass a string_view.
 static_assert(noexcept(semver::satisfies(std::declval<const semver::version<std::uint8_t>&>(), std::string_view{})));
+static_assert(noexcept(semver::diagnose_range(std::string_view{})));
 
 namespace {
 
@@ -1017,6 +1018,8 @@ static void check_wide_component_type() {
       const auto wide = semver::try_parse_range<Wide>(text);
       const auto narrow = semver::try_parse_range<std::uint64_t>(text);
       REQUIRE(wide.has_value() == narrow.has_value());
+      CHECK(semver::diagnose_range<Wide>(text).reason == semver::diagnose_range<std::uint64_t>(text).reason);
+      CHECK(semver::diagnose_range<Wide>(text).position == semver::diagnose_range<std::uint64_t>(text).position);
       if (wide) {
         CHECK(wide->to_string() == narrow->to_string());
         const auto max = (std::numeric_limits<std::uint64_t>::max)();

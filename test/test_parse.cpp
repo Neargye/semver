@@ -3,7 +3,9 @@
 // Copyright (c) 2018 - 2026 Daniil Goncharov <neargye@gmail.com>.
 
 #include <doctest.h>
+#include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <ostream>
 #include <optional>
@@ -11,6 +13,7 @@
 #include <string_view>
 #include <system_error>
 #include <type_traits>
+#include <vector>
 #include <semver.hpp>
 
 using namespace semver;
@@ -884,6 +887,38 @@ TEST_CASE("from_string") {
     REQUIRE_THROWS_AS((void)semver::from_string("1.2.3garbage"),  std::system_error);
   }
 
+  SUBCASE("what() shows the input, position, reason, and hint") {
+    const auto what_of = [](const auto& call) -> std::string {
+      try {
+        (void)call();
+      } catch (const std::system_error& e) {
+        return e.what();
+      }
+      return {};
+    };
+    // std::system_error appends the text of its code, so only the prefix is compared.
+    const auto starts = [](const std::string& text, const std::string& prefix) { return text.compare(0, prefix.size(), prefix) == 0; };
+    CHECK(starts(what_of([] { return semver::from_string("v1.2.3"); }), "semver: invalid version \"v1.2.3\" at 0: invalid character (semver::clean accepts it)"));
+    CHECK(starts(what_of([] { return semver::from_string("1.2"); }), "semver: invalid version \"1.2\" at 3: unexpected end of input (try semver::coerce)"));
+    CHECK(starts(what_of([] { return semver::from_string<std::uint8_t>("256.0.0"); }), "semver: invalid version \"256.0.0\" at 2: number or range bound does not fit the component type (use a wider component type)"));
+    CHECK(starts(what_of([] { return semver::from_string("1.2.3-"); }), "semver: invalid version \"1.2.3-\" at 6: empty prerelease or build identifier:"));
+    // No hint: coerce would drop the prerelease that whitespace follows.
+    CHECK(starts(what_of([] { return semver::from_string("1.2-rc "); }), "semver: invalid version \"1.2-rc \" at 3: invalid character:"));
+    // Escaped input. Outside the macro: MSVC 19.29 misreads a raw string literal in a macro argument.
+    const std::string escaped = R"(semver: invalid version "1.2.3-\"\\\x0a\x7f\xc3" at 6:)";
+    CHECK(starts(what_of([] { return semver::from_string("1.2.3-\"\\\n\x7f\xc3"); }), escaped));
+    // At most 64 bytes of the input are shown.
+    const std::string long_input = "1.2.3-" + std::string(100, 'a') + "!";
+    CHECK(starts(what_of([&] { return semver::from_string(long_input); }), "semver: invalid version \"1.2.3-" + std::string(58, 'a') + "\"... at 106: invalid character:"));
+    const std::string input_64 = "1.2.3-" + std::string(57, 'a') + "!";
+    CHECK(starts(what_of([&] { return semver::from_string(input_64); }), "semver: invalid version \"" + input_64 + "\" at 63: invalid character:"));
+    const std::string input_65 = "1.2.3-" + std::string(58, 'a') + "!";
+    CHECK(starts(what_of([&] { return semver::from_string(input_65); }), "semver: invalid version \"" + input_65.substr(0, 64) + "\"... at 64: invalid character:"));
+    CHECK(starts(what_of([] { return semver::from_string(std::string_view{"1.2.3\0", 6}); }), "semver: invalid version \"1.2.3\\x00\" at 5: invalid character:"));
+    const std::string over_limit(semver::max_input_length + 1, '1');
+    CHECK(starts(what_of([&] { return semver::from_string(over_limit); }), "semver: invalid version \"" + over_limit.substr(0, 64) + "\"... at 0: input longer than max_input_length (the limit is SEMVER_MAX_INPUT_LENGTH)"));
+  }
+
   SUBCASE("error code is invalid_argument for malformed input") {
     bool caught = false;
     try {
@@ -1192,5 +1227,133 @@ TEST_CASE("strict and prefix parsing keep their distinct error positions") {
     CHECK(result.ec == c.prefix_error);
     CHECK(result.ptr == c.input.data() + c.prefix_offset);
     CHECK(prefix.to_string() == (c.prefix_error == std::errc{} ? c.prefix_text : "7.8.9-sentinel+keep"));
+  }
+}
+
+TEST_CASE("diagnose reports the position and reason of parse errors") {
+  struct row {
+    std::string_view input;
+    semver::parse_error reason;
+    std::size_t position;
+    semver::parse_hint hint;
+  };
+  using semver::parse_error;
+  using semver::parse_hint;
+  constexpr row cases[] = {
+    {"", parse_error::empty_input, 0, parse_hint::none},
+    {"1.2", parse_error::unexpected_end, 3, parse_hint::use_coerce},
+    {"1.2.", parse_error::unexpected_end, 4, parse_hint::use_coerce},
+    {"1.2.x", parse_error::invalid_character, 4, parse_hint::use_coerce},
+    {"1.x.*", parse_error::invalid_character, 2, parse_hint::use_coerce},
+    {"1.2.x.3", parse_error::invalid_character, 4, parse_hint::use_coerce},
+    {"1.2.3.4", parse_error::invalid_character, 5, parse_hint::use_coerce},
+    {"v1.2.3", parse_error::invalid_character, 0, parse_hint::use_clean},
+    {"=v 1.2.3-rc", parse_error::invalid_character, 0, parse_hint::use_clean},
+    {"1.2.3 ", parse_error::invalid_character, 5, parse_hint::use_clean},
+    {"v1.2", parse_error::invalid_character, 0, parse_hint::use_coerce},
+    {"1.2-rc", parse_error::invalid_character, 3, parse_hint::use_coerce},
+    {"1.2-rc+b.1", parse_error::invalid_character, 3, parse_hint::use_coerce},
+    {"v1.2+b", parse_error::invalid_character, 0, parse_hint::use_coerce},
+    // coerce would drop text other than extra numbers, or fail on a number that does not fit.
+    {"1.2.3rc1", parse_error::invalid_character, 5, parse_hint::none},
+    {"1.0b2", parse_error::invalid_character, 3, parse_hint::none},
+    {"1.2x", parse_error::invalid_character, 3, parse_hint::none},
+    {"1.2.xyz", parse_error::invalid_character, 4, parse_hint::none},
+    {"1.2.x86", parse_error::invalid_character, 4, parse_hint::none},
+    {"1.2.*7", parse_error::invalid_character, 4, parse_hint::none},
+    {"1.2.x-rc", parse_error::invalid_character, 4, parse_hint::none},
+    {"1.2.3.beta", parse_error::invalid_character, 5, parse_hint::none},
+    {"1.2.3 -rc.1", parse_error::invalid_character, 5, parse_hint::none},
+    {"v1.2 beta", parse_error::invalid_character, 0, parse_hint::none},
+    {"1.2.3_beta ", parse_error::invalid_character, 5, parse_hint::none},
+    {" 1.2.3-01", parse_error::invalid_character, 0, parse_hint::none},
+    {"v1.2.3+b..c", parse_error::invalid_character, 0, parse_hint::none},
+    {"0500", parse_error::leading_zero, 1, parse_hint::none},
+    {"v256.0.0", parse_error::invalid_character, 0, parse_hint::none},
+    {"v1.2.99999999999999999999", parse_error::invalid_character, 0, parse_hint::none},
+    {"x1.2.3", parse_error::invalid_character, 0, parse_hint::none},
+    {"v", parse_error::invalid_character, 0, parse_hint::none},
+    {"1.2-rc.01", parse_error::invalid_character, 3, parse_hint::none},
+    {"v1.2-rc.01", parse_error::invalid_character, 0, parse_hint::none},
+    {"1-rc..1", parse_error::invalid_character, 1, parse_hint::none},
+    {"1.2-rc+", parse_error::invalid_character, 3, parse_hint::none},
+    {"1.2.-rc", parse_error::invalid_character, 4, parse_hint::none},
+    {"1.2.3.4-rc", parse_error::invalid_character, 5, parse_hint::none},
+    {"1.2.3.4+b", parse_error::invalid_character, 5, parse_hint::none},
+    {"1.2-rc ", parse_error::invalid_character, 3, parse_hint::none},
+    {"v1.2-rc.1+b\t", parse_error::invalid_character, 0, parse_hint::none},
+    {"01.2.3-rc\n", parse_error::leading_zero, 1, parse_hint::none},
+    {"01.2.3+ci ", parse_error::leading_zero, 1, parse_hint::none},
+    {" 01.2.3-rc", parse_error::invalid_character, 0, parse_hint::use_coerce},
+    {"1.2 ", parse_error::invalid_character, 3, parse_hint::use_coerce},
+    {"1.2.3-rc ", parse_error::invalid_character, 8, parse_hint::use_clean},
+    {"01.2.3", parse_error::leading_zero, 1, parse_hint::use_coerce},
+    {"1.2.03", parse_error::leading_zero, 5, parse_hint::use_coerce},
+    {"1.2.3-01", parse_error::leading_zero, 6, parse_hint::none},
+    {"1.2.3-", parse_error::empty_identifier, 6, parse_hint::none},
+    {"1.2.3-a.", parse_error::empty_identifier, 8, parse_hint::none},
+    {"1.2.3+b..c", parse_error::empty_identifier, 8, parse_hint::none},
+    {"256.0.0", parse_error::overflow, 2, parse_hint::wider_type},
+    {"1.65536.0", parse_error::overflow, 6, parse_hint::wider_type},
+    {"1.2.18446744073709551616", parse_error::overflow, 23, parse_hint::none},
+    {"256.0.0-01", parse_error::overflow, 2, parse_hint::none},
+    {"256.0", parse_error::overflow, 2, parse_hint::none},
+    {"1.2.3-rc.1+build.5", parse_error::none, 18, parse_hint::none},
+  };
+  for (const auto& c : cases) {
+    CAPTURE(c.input);
+    const auto diagnostic = semver::diagnose<std::uint8_t, std::uint16_t, std::uint64_t>(c.input);
+    CHECK(diagnostic.reason == c.reason);
+    CHECK(diagnostic.position == c.position);
+    CHECK(diagnostic.hint == c.hint);
+
+    semver::version<std::uint8_t, std::uint16_t, std::uint64_t> v;
+    const auto result = semver::parse(c.input, v);
+    CHECK(diagnostic.code() == result.ec);
+    if (!result && !c.input.empty())
+      CHECK(result.ptr == c.input.data() + diagnostic.position);
+  }
+
+  CHECK(semver::diagnose("256.0.0").reason == parse_error::none);
+  const std::string long_version = "1.2.3-" + std::string(semver::max_input_length, 'a');
+  CHECK(semver::diagnose(long_version).reason == parse_error::input_too_long);
+  CHECK(semver::diagnose(long_version).position == 0);
+  CHECK(semver::diagnose(long_version).hint == semver::parse_hint::input_limit);
+  CHECK(semver::diagnose<std::uint8_t>("256.18446744073709551616.0").hint == semver::parse_hint::none);
+  CHECK(semver::diagnose<std::uint64_t>("18446744073709551616.0.0").hint == semver::parse_hint::none);
+  CHECK(semver::diagnose("1.2.4294967296").hint == semver::parse_hint::wider_type);
+  CHECK(semver::diagnose("v1.2.4294967296").hint == semver::parse_hint::none);
+  CHECK(semver::diagnose("01.2.4294967296").hint == semver::parse_hint::none);
+}
+
+TEST_CASE("parse_diagnostic messages and error codes") {
+  using semver::parse_error;
+  const parse_error reasons[] = {parse_error::none, parse_error::empty_input, parse_error::input_too_long, parse_error::unexpected_end,
+    parse_error::invalid_character, parse_error::leading_zero, parse_error::empty_identifier, parse_error::overflow,
+    parse_error::missing_whitespace, parse_error::unsupported_term, parse_error::invalid_hyphen_range};
+  std::vector<std::string_view> messages;
+  for (const auto reason : reasons) {
+    const semver::parse_diagnostic diagnostic{0, reason};
+    CAPTURE(diagnostic.message());
+    CHECK_FALSE(diagnostic.message().empty());
+    CHECK(std::find(messages.begin(), messages.end(), diagnostic.message()) == messages.end());
+    messages.push_back(diagnostic.message());
+    const auto expected = reason == parse_error::none ? std::errc{}
+      : reason == parse_error::input_too_long ? std::errc::value_too_large
+      : reason == parse_error::overflow ? std::errc::result_out_of_range
+      : std::errc::invalid_argument;
+    CHECK(diagnostic.code() == expected);
+  }
+  CHECK(semver::parse_diagnostic{}.message() == "valid");
+
+  using semver::parse_hint;
+  CHECK(semver::parse_diagnostic{}.hint_message().empty());
+  std::vector<std::string_view> hints;
+  for (const auto hint : {parse_hint::use_clean, parse_hint::use_coerce, parse_hint::wider_type, parse_hint::input_limit}) {
+    const semver::parse_diagnostic diagnostic{0, parse_error::invalid_character, hint};
+    CAPTURE(diagnostic.hint_message());
+    CHECK_FALSE(diagnostic.hint_message().empty());
+    CHECK(std::find(hints.begin(), hints.end(), diagnostic.hint_message()) == hints.end());
+    hints.push_back(diagnostic.hint_message());
   }
 }

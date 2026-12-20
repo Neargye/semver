@@ -1288,3 +1288,103 @@ TEST_CASE("range diagnostics distinguish literal and generated overflow") {
     CHECK(minimum->to_string() == "9.9.9");
   }
 }
+
+TEST_CASE("diagnose_range reports the position and reason of parse errors") {
+  struct row {
+    std::string_view input;
+    semver::parse_error reason;
+    std::size_t position;
+  };
+  using semver::parse_error;
+  constexpr row cases[] = {
+    {"", parse_error::empty_input, 0},
+    {"   ", parse_error::empty_input, 3},
+    {"1 ||", parse_error::unexpected_end, 4},
+    {"1 || ", parse_error::unexpected_end, 5},
+    {">=", parse_error::unexpected_end, 2},
+    {"1.2.", parse_error::unexpected_end, 4},
+    {"1.2.3 )", parse_error::invalid_character, 6},
+    {"1 | 2", parse_error::invalid_character, 2},
+    {">=1.2+b", parse_error::invalid_character, 5},
+    {"vx", parse_error::invalid_character, 0},
+    {"1.2.3>=1", parse_error::missing_whitespace, 5},
+    {"!=1.2", parse_error::unsupported_term, 2},
+    {"!= 1.x", parse_error::unsupported_term, 3},
+    {"1 - >=2", parse_error::invalid_hyphen_range, 4},
+    {"1 - 2 3", parse_error::invalid_hyphen_range, 6},
+    {">=1 - 2", parse_error::invalid_hyphen_range, 4},
+    {"~1 - 2", parse_error::invalid_hyphen_range, 3},
+    {">=1 2 - 3", parse_error::invalid_hyphen_range, 6},
+    {"1 - 2 - 3", parse_error::invalid_hyphen_range, 6},
+    {"1 - 2 || ^1 - 3", parse_error::invalid_hyphen_range, 12},
+    {"=1 - 2 3", parse_error::invalid_hyphen_range, 7},
+    {"~>1 - 2", parse_error::invalid_hyphen_range, 4},
+    {"1 - !=2", parse_error::unsupported_term, 6},
+    {"=1 - ", parse_error::unexpected_end, 5},
+    {"1 - =", parse_error::unexpected_end, 5},
+    {"~>", parse_error::unexpected_end, 2},
+    {"^=", parse_error::unexpected_end, 2},
+    {"~>==1", parse_error::invalid_character, 3},
+    {">= =1", parse_error::invalid_character, 3},
+    {"!==1.2.3", parse_error::invalid_character, 2},
+    {"^=255", parse_error::overflow, 0},
+    {"1 -2", parse_error::invalid_character, 2},
+    {"1.2.3 -", parse_error::invalid_character, 6},
+    // After "A - B", a hyphen before whitespace is a second hyphen, other hyphens are invalid characters.
+    {"1 - 2- 3", parse_error::invalid_hyphen_range, 5},
+    {"1 - 2 - ", parse_error::invalid_hyphen_range, 6},
+    {"1 - 2 -", parse_error::invalid_character, 6},
+    {"1 - 2-", parse_error::invalid_character, 5},
+    {"=1- 2", parse_error::invalid_character, 2},
+    {"1 2- 3", parse_error::invalid_character, 3},
+    {">=01", parse_error::leading_zero, 3},
+    {">=1.2.3-01", parse_error::leading_zero, 8},
+    {"1.2.3-a..b", parse_error::empty_identifier, 8},
+    {"1.2.3+", parse_error::empty_identifier, 6},
+    {"1 || >=256.0.0", parse_error::overflow, 5},
+    {"1 || ^255.0.0", parse_error::overflow, 5},
+    {"0 - 255.255.256", parse_error::overflow, 4},
+    {">=18446744073709551616", parse_error::overflow, 21},
+    {">=256 - 2", parse_error::overflow, 0},
+    {"^255 - 1", parse_error::overflow, 0},
+    {"1 ^255 - 2", parse_error::overflow, 2},
+    {"^1.2 || 3", parse_error::none, 9},
+  };
+  for (const auto& c : cases) {
+    CAPTURE(c.input);
+    const auto diagnostic = semver::diagnose_range<std::uint8_t>(c.input);
+    CHECK(diagnostic.reason == c.reason);
+    CHECK(diagnostic.position == c.position);
+
+    semver::range_set<std::uint8_t> range;
+    const auto result = semver::parse(c.input, range);
+    CHECK(diagnostic.code() == result.ec);
+    if (!result && !c.input.empty())
+      CHECK(result.ptr == c.input.data() + diagnostic.position);
+  }
+
+  CHECK(semver::diagnose_range("1 || ^255.0.0").reason == parse_error::none);
+  const std::string long_range(semver::max_input_length + 1, ' ');
+  CHECK(semver::diagnose_range(long_range).reason == parse_error::input_too_long);
+  CHECK(semver::diagnose_range(long_range).position == 0);
+  CHECK(semver::diagnose_range(long_range).hint == semver::parse_hint::input_limit);
+  // A bound that a wider type holds gets a hint, a number beyond std::uint64_t does not.
+  using semver::parse_hint;
+  CHECK(semver::diagnose_range<std::uint8_t>("1 || ^255.0.0").hint == parse_hint::wider_type);
+  CHECK(semver::diagnose_range<std::uint8_t>("0 - 255.255.256").hint == parse_hint::wider_type);
+  CHECK(semver::diagnose_range<std::uint8_t>("256 - 2").hint == parse_hint::wider_type);
+  // Overflow is reported first, but the range is invalid with any type: a hyphen after >=.
+  CHECK(semver::diagnose_range<std::uint8_t>(">=256 - 2").reason == parse_error::overflow);
+  CHECK(semver::diagnose_range<std::uint8_t>(">=256 - 2").hint == parse_hint::none);
+  CHECK(semver::diagnose_range<std::uint8_t>(">=18446744073709551616").hint == parse_hint::none);
+  CHECK(semver::diagnose_range<std::uint64_t>("^18446744073709551615").reason == parse_error::overflow);
+  CHECK(semver::diagnose_range<std::uint64_t>("^18446744073709551615").hint == parse_hint::none);
+  CHECK(semver::diagnose_range<std::uint8_t>("1.2.3>=1").hint == parse_hint::none);
+  // The bound that overflows is already std::uint64_t.
+  CHECK(semver::diagnose_range<std::uint8_t, std::uint64_t, std::uint64_t>("~1.18446744073709551615").reason == parse_error::overflow);
+  CHECK(semver::diagnose_range<std::uint8_t, std::uint64_t, std::uint64_t>("~1.18446744073709551615").hint == parse_hint::none);
+  CHECK(semver::diagnose_range<std::uint64_t, std::uint8_t, std::uint8_t>("^18446744073709551615").hint == parse_hint::none);
+  CHECK(semver::diagnose_range<std::uint64_t, std::uint8_t, std::uint8_t>("<=1.256").hint == parse_hint::wider_type);
+  CHECK(semver::diagnose_range(std::string_view{"1.2.3\0", 6}).reason == parse_error::invalid_character);
+  CHECK(semver::diagnose_range(std::string_view{"1.2.3\0", 6}).position == 5);
+}

@@ -24,6 +24,7 @@ static_assert(noexcept(bool(to_chars_result{})));
 // libc++ does not declare string_view(const char*) noexcept, so the checks pass a string_view.
 static_assert(noexcept(valid(std::string_view{})));
 static_assert(noexcept(valid<std::uint8_t>(std::string_view{})));
+static_assert(noexcept(diagnose(std::string_view{})));
 
 TEST_CASE("full parse and format results convert to bool explicitly") {
   version<> v;

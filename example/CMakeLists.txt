@@ -20,3 +20,4 @@ endfunction()
 
 make_example(basic_example)
 make_example(range_example)
+make_example(diagnostics_example)

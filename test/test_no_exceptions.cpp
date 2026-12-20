@@ -64,6 +64,7 @@ int main() {
   std::ostringstream out;
   out << v;
   if (out.str() != "1.2.3-rc.1+ci" || std::hash<semver::version<>>{}(v) != std::hash<semver::version<>>{}(semver::version<>{1, 2, 3, "rc.1"})) return 1;
+  if (semver::diagnose("1.2").reason != semver::parse_error::unexpected_end) return 1;
 
   std::fflush(stdout);
   semver_test_expect_error = 1;
