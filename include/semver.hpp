@@ -2247,6 +2247,17 @@ template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
   return {str.size(), parse_error::none};
 }
 
+// Same accepted ranges as try_parse_range, without storing the result.
+template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
+[[nodiscard]] SEMVER_CONSTEXPR_RANGES bool valid_range(std::string_view str) noexcept {
+  static_assert(detail::are_component_types_v<I1, I2, I3>, "semver: I1, I2, and I3 must be unsigned integral types");
+  if (str.size() > max_input_length)
+    return false;
+
+  detail::cursor input{str};
+  return detail::range_parser{input}.validate<I1, I2, I3>() && input.at_end();
+}
+
 // Parses the range on every call: pre-parse it to test many versions.
 template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>
 [[nodiscard]] SEMVER_CONSTEXPR_RANGES bool satisfies(const version<I1, I2, I3>& v, std::string_view range_str, prerelease_policy policy = prerelease_policy::exclude) noexcept {
@@ -2323,6 +2334,99 @@ template <typename L1, typename L2, typename L3, typename R1, typename R2, typen
     }
   }
   return false;
+}
+
+namespace detail {
+  // At or above v when IsAbove, otherwise at or below v. Counts versions beyond the component types.
+  template <bool IsAbove, typename V1, typename V2, typename V3, typename R1, typename R2, typename R3>
+  SEMVER_CONSTEXPR_RANGES bool admits_at_or_beyond(const range_set<R1, R2, R3>& rs, const version<V1, V2, V3>& v, prerelease_policy policy) {
+    using I1 = detail::wider_t<V1, R1>;
+    using I2 = detail::wider_t<V2, R2>;
+    using I3 = detail::wider_t<V3, R3>;
+
+    const auto& bound = convert_range_version<I1, I2, I3>(v);
+    for (const auto& branch : range_set_access::branches(rs)) {
+      // A branch with only lower bounds admits releases above any version.
+      if constexpr (IsAbove) {
+        if (!has_upper_bound(branch))
+          return true;
+      }
+
+      const auto matches = [&](const version<I1, I2, I3>& candidate) {
+        if ((IsAbove ? !(candidate < bound) : !(bound < candidate)) && branch.contains(candidate, policy))
+          return true;
+
+        // A release with a patch above the stored type is above every version with the same major and minor.
+        if (candidate.patch() != (std::numeric_limits<I3>::max)() || !contains_patch_above_bounds(branch, candidate.major(), candidate.minor()))
+          return false;
+        auto comparison = compare_numbers(candidate.major(), bound.major());
+        if (comparison == 0)
+          comparison = compare_numbers(candidate.minor(), bound.minor());
+        return IsAbove ? comparison >= 0 : comparison < 0;
+      };
+
+      if (matches(version<I1, I2, I3>{I1{}, I2{}, I3{}}) || matches(version<I1, I2, I3>{I1{}, I2{}, I3{}, "0"}) ||
+          visit_branch_candidates<I1, I2, I3>(branch, matches) || visit_bound_candidates(bound, matches))
+        return true;
+    }
+    return false;
+  }
+} // namespace semver::detail
+
+// False when rs admits nothing. Versions beyond the component types count.
+template <typename V1, typename V2, typename V3, typename R1, typename R2, typename R3>
+[[nodiscard]] SEMVER_CONSTEXPR_RANGES bool gtr(const version<V1, V2, V3>& v, const range_set<R1, R2, R3>& rs, prerelease_policy policy = prerelease_policy::exclude) {
+  return !detail::admits_at_or_beyond<true>(rs, v, policy) && detail::admits_at_or_beyond<true>(rs, version<V1, V2, V3>{V1{}, V2{}, V3{}, "0"}, policy);
+}
+
+template <typename V1, typename V2, typename V3, typename R1, typename R2, typename R3>
+[[nodiscard]] SEMVER_CONSTEXPR_RANGES bool ltr(const version<V1, V2, V3>& v, const range_set<R1, R2, R3>& rs, prerelease_policy policy = prerelease_policy::exclude) {
+  return !detail::admits_at_or_beyond<false>(rs, v, policy) && detail::admits_at_or_beyond<true>(rs, version<V1, V2, V3>{V1{}, V2{}, V3{}, "0"}, policy);
+}
+
+// Unlike node-semver, a branch of sub may be covered by several branches of dom. Versions beyond the types count.
+template <typename S1, typename S2, typename S3, typename D1, typename D2, typename D3>
+[[nodiscard]] SEMVER_CONSTEXPR_RANGES bool subset(const range_set<S1, S2, S3>& sub, const range_set<D1, D2, D3>& dom, prerelease_policy policy = prerelease_policy::exclude) {
+  using I1 = detail::wider_t<S1, D1>;
+  using I2 = detail::wider_t<S2, D2>;
+  using I3 = detail::wider_t<S3, D3>;
+
+  const auto& dom_branches = detail::range_set_access::branches(dom);
+  bool dom_unbounded = false;
+  for (const auto& dom_branch : dom_branches) {
+    if (!detail::has_upper_bound(dom_branch))
+      dom_unbounded = true;
+  }
+
+  for (const auto& branch : detail::range_set_access::branches(sub)) {
+    // A branch with only lower bounds matches releases above every bound of dom.
+    if (!dom_unbounded && !detail::has_upper_bound(branch))
+      return false;
+
+    // The first version that branch matches and dom does not is a candidate of one of them.
+    const auto escapes = [&](const version<I1, I2, I3>& candidate) {
+      if (branch.contains(candidate, policy) && !dom.contains(candidate, policy))
+        return true;
+
+      // All releases with a patch above the stored type compare alike with every bound of both ranges.
+      if (candidate.patch() != (std::numeric_limits<I3>::max)() || !detail::contains_patch_above_bounds(branch, candidate.major(), candidate.minor()))
+        return false;
+      for (const auto& dom_branch : dom_branches) {
+        if (detail::contains_patch_above_bounds(dom_branch, candidate.major(), candidate.minor()))
+          return false;
+      }
+      return true;
+    };
+
+    if (escapes(version<I1, I2, I3>{I1{}, I2{}, I3{}}) || escapes(version<I1, I2, I3>{I1{}, I2{}, I3{}, "0"}) ||
+        detail::visit_branch_candidates<I1, I2, I3>(branch, escapes))
+      return false;
+    for (const auto& dom_branch : dom_branches) {
+      if (detail::visit_branch_candidates<I1, I2, I3>(dom_branch, escapes))
+        return false;
+    }
+  }
+  return true;
 }
 
 template <typename I1 = std::uint32_t, typename I2 = I1, typename I3 = I1>

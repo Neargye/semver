@@ -1359,6 +1359,7 @@ TEST_CASE("diagnose_range reports the position and reason of parse errors") {
     semver::range_set<std::uint8_t> range;
     const auto result = semver::parse(c.input, range);
     CHECK(diagnostic.code() == result.ec);
+    CHECK(semver::valid_range<std::uint8_t>(c.input) == static_cast<bool>(result));
     if (!result && !c.input.empty())
       CHECK(result.ptr == c.input.data() + diagnostic.position);
   }
@@ -1387,4 +1388,49 @@ TEST_CASE("diagnose_range reports the position and reason of parse errors") {
   CHECK(semver::diagnose_range<std::uint64_t, std::uint8_t, std::uint8_t>("<=1.256").hint == parse_hint::wider_type);
   CHECK(semver::diagnose_range(std::string_view{"1.2.3\0", 6}).reason == parse_error::invalid_character);
   CHECK(semver::diagnose_range(std::string_view{"1.2.3\0", 6}).position == 5);
+}
+
+TEST_CASE("valid_range accepts exactly what try_parse_range accepts") {
+  CHECK(semver::valid_range(">=1.2 <2 || ^3.0.0-rc.1"));
+  CHECK_FALSE(semver::valid_range(""));
+  CHECK_FALSE(semver::valid_range(std::string_view{}));
+  // The empty string means * in node-semver, here it is an error.
+  CHECK(semver::valid_range("*"));
+  CHECK_FALSE(semver::valid_range(std::string_view{"1.2.3\0", 6}));
+  // An impossible range is valid.
+  CHECK(semver::valid_range(">2 <1"));
+  // The result depends on the component types, as in try_parse_range.
+  CHECK(semver::valid_range("^255"));
+  CHECK_FALSE(semver::valid_range<std::uint8_t>("^255"));
+  CHECK(semver::valid_range<std::uint8_t>(">=255"));
+  CHECK(semver::valid_range<std::uint8_t, std::uint16_t>("1.256"));
+  CHECK_FALSE(semver::valid_range<std::uint8_t, std::uint8_t, std::uint16_t>("1.256"));
+
+  const std::string longest(semver::max_input_length - 1, ' ');
+  CHECK(semver::valid_range(longest + "1"));
+  CHECK_FALSE(semver::valid_range(longest + " 1"));
+
+  // Every string of up to five characters from a range alphabet.
+  constexpr std::string_view alphabet = "12.-x^>=| ";
+  std::size_t accepted = 0;
+  std::size_t mismatches = 0;
+  std::string text;
+  for (std::size_t length = 1; length <= 5; ++length) {
+    std::size_t count = 1;
+    for (std::size_t i = 0; i < length; ++i)
+      count *= alphabet.size();
+    text.resize(length);
+    for (std::size_t n = 0; n < count; ++n) {
+      auto rest = n;
+      for (auto& c : text) {
+        c = alphabet[rest % alphabet.size()];
+        rest /= alphabet.size();
+      }
+      const bool parsed = semver::try_parse_range(text).has_value();
+      accepted += parsed ? 1 : 0;
+      mismatches += parsed == semver::valid_range(text) ? 0 : 1;
+    }
+  }
+  CHECK(accepted > 1000);
+  CHECK(mismatches == 0);
 }

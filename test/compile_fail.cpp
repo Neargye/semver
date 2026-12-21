@@ -21,6 +21,8 @@ const bool v = semver::valid<int>("1.2.3");
 const auto v = semver::diagnose<bool>("1.2.3");
 #elif SEMVER_COMPILE_FAIL_CASE == 8
 const auto v = semver::diagnose_range<std::uint32_t, int>("1.x");
+#elif SEMVER_COMPILE_FAIL_CASE == 9
+const bool v = semver::valid_range<int>("1.x");
 #else
 #  error "unknown SEMVER_COMPILE_FAIL_CASE"
 #endif

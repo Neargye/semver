@@ -220,6 +220,14 @@ int main() {
     armed = false;
     require(calls == 0, current_case, "satisfies allocated");
     require(accepted, current_case, "wrong result");
+
+    current_case = "valid_range";
+    calls = 0;
+    armed = true;
+    const bool validated = semver::valid_range(input) && !semver::valid_range(late_invalid);
+    armed = false;
+    require(calls == 0, current_case, "valid_range allocated");
+    require(validated, current_case, "wrong result");
   }
 
   const auto invalid_range = input + " || >=";

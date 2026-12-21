@@ -69,6 +69,10 @@ int main() {
     }
   }
 
+  // Check text from a configuration file without keeping the range.
+  std::cout << semver::valid_range(">=1.2 <2 || ^3.1") << '\n'; // true
+  std::cout << semver::valid_range(">=1.2 ||") << '\n'; // false
+
   // Hyphen and caret ranges, written back as expanded comparators.
   if (const auto range4 = semver::try_parse_range("1.2 - 2 || ^3.1")) {
     std::cout << range4->to_string() << '\n'; // >=1.2 <3.0.0-0 || >=3.1 <4.0.0-0

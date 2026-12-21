@@ -679,6 +679,179 @@ TEST_CASE("intersects checks whether two range sets share a version") {
   }
 }
 
+TEST_CASE("gtr and ltr compare a version with every version a range admits") {
+  using semver::prerelease_policy;
+  const auto range = [](std::string_view text) {
+    const auto rs = semver::try_parse_range(text);
+    REQUIRE(rs);
+    return *rs;
+  };
+  const auto version = [](std::string_view text) {
+    const auto v = semver::try_parse(text);
+    REQUIRE(v);
+    return *v;
+  };
+  struct row {
+    std::string_view version;
+    std::string_view range;
+    bool gtr_exclude, gtr_include, ltr_exclude, ltr_include;
+  };
+  // Differences from node-semver 7.8.5 are marked. Its outside() is only a heuristic.
+  constexpr row rows[] = {
+    {"2.0.0", "^1", true, true, false, false},
+    {"1.9.9", "^1", false, false, false, false},
+    {"2.0.0-0", "^1", true, true, false, false},
+    {"2.0.0-0", "<2.0.0", true, false, false, false},
+    {"2.0.0-0", "<=2.0.0-0", false, false, false, false},
+    {"1.0.0", "<1.0.0-rc", true, true, false, false},
+    {"1.0.0-rc.1", "<1.0.0-rc", true, true, false, false},
+    {"0.5.0", ">=1.0.0", false, false, true, true},
+    {"1.0.0-rc", ">=1.0.0", false, false, true, true},
+    {"9.0.0", ">=1.0.0", false, false, false, false},
+    {"5.0.0", "<2 || >=3 <4", true, true, false, false},
+    {"3.5.0", "<2 || >=3 <4", false, false, false, false},
+    {"1.2.3", "1.2.3", false, false, false, false},
+    {"1.2.3+build", "<1.2.3", true, true, false, false},
+    {"1.2.3+build", "<=1.2.3", false, false, false, false},
+    {"1.2.4", "1.2.3", true, true, false, false},
+    {"1.2.3-alpha", "1.2.3", false, false, true, true},
+    {"0.0.0", "!=1.0.0", false, false, false, false},
+    {"2.0.0", "<=1.5.0 !=1.5.0", true, true, false, false},
+    // node-semver: true for both by default. 1.5.0 is admitted and above the prerelease.
+    {"1.2.3-beta", ">1.0.0 <2.0.0", false, false, false, false},
+    {"1.2.3-beta", "1.x", false, false, false, false},
+    // node-semver: true for both by default. It compares only with the >=0.0.1 lower bound.
+    {"1.0.0", "~1.2.3 >=0.0.1", false, false, true, true},
+    // node-semver: gtr false. The empty branch admits nothing.
+    {"3.0.0", ">=1.0.0 <2.0.0 || >=3.0.0 <3.0.0", true, true, false, false},
+    // node-semver: gtr true for <0.0.0-0 and ltr true for >=1.2.3 <1.2.3. An empty range gives false.
+    {"0.0.0", "<0.0.0-0", false, false, false, false},
+    {"1.2.3", ">=1.2.3 <1.2.3", false, false, false, false},
+    {"0.0.0", ">2 <1", false, false, false, false},
+  };
+  for (const auto& r : rows) {
+    CAPTURE(r.version);
+    CAPTURE(r.range);
+    const auto v = version(r.version);
+    const auto rs = range(r.range);
+    CHECK(semver::gtr(v, rs) == r.gtr_exclude);
+    CHECK(semver::gtr(v, rs, prerelease_policy::include) == r.gtr_include);
+    CHECK(semver::ltr(v, rs) == r.ltr_exclude);
+    CHECK(semver::ltr(v, rs, prerelease_policy::include) == r.ltr_include);
+  }
+
+  SUBCASE("a default-constructed range admits nothing") {
+    const semver::range_set<> empty;
+    for (const auto policy : {prerelease_policy::exclude, prerelease_policy::include}) {
+      CHECK_FALSE(semver::gtr(semver::version<>{1, 2, 3}, empty, policy));
+      CHECK_FALSE(semver::ltr(semver::version<>{1, 2, 3}, empty, policy));
+    }
+  }
+
+  SUBCASE("versions beyond the component types count") {
+    // Only 1.2.256 and above fit, as in intersects.
+    const auto gap = semver::try_parse_range<std::uint8_t>(">1.2.255 <1.3.0");
+    REQUIRE(gap);
+    CHECK(semver::gtr(semver::version<std::uint8_t>{2, 0, 0}, *gap));
+    CHECK_FALSE(semver::ltr(semver::version<std::uint8_t>{2, 0, 0}, *gap));
+    CHECK(semver::ltr(semver::version<std::uint8_t>{1, 2, 255}, *gap));
+    CHECK_FALSE(semver::gtr(semver::version<std::uint8_t>{1, 2, 255}, *gap));
+    CHECK(semver::ltr(semver::version<std::uint8_t>{1, 2, 255, "rc"}, *gap));
+    // A range with no upper bound admits versions above any stored one.
+    const auto top = semver::try_parse_range<std::uint8_t>(">=255.255.255");
+    REQUIRE(top);
+    CHECK_FALSE(semver::gtr(semver::version<std::uint8_t>{255, 255, 255}, *top));
+    CHECK_FALSE(semver::gtr(semver::version<std::uint64_t>{256, 0, 0}, *top));
+    CHECK(semver::ltr(semver::version<std::uint8_t>{255, 255, 254}, *top));
+  }
+
+  SUBCASE("mixed component types compare by value") {
+    const auto narrow = semver::try_parse_range<std::uint8_t>("<=255.0.0");
+    REQUIRE(narrow);
+    CHECK(semver::gtr(semver::version<std::uint64_t>{255, 0, 1}, *narrow));
+    CHECK_FALSE(semver::gtr(semver::version<std::uint64_t>{255, 0, 0}, *narrow));
+    const auto wide = semver::try_parse_range<std::uint64_t>(">=4294967296.0.0");
+    REQUIRE(wide);
+    CHECK(semver::ltr(semver::version<std::uint8_t>{255, 255, 255}, *wide));
+    CHECK_FALSE(semver::gtr(semver::version<std::uint8_t>{255, 255, 255}, *wide));
+  }
+}
+
+TEST_CASE("subset checks that one range matches every version another range matches") {
+  using semver::prerelease_policy;
+  const auto range = [](std::string_view text) {
+    const auto rs = semver::try_parse_range(text);
+    REQUIRE(rs);
+    return *rs;
+  };
+  struct row {
+    std::string_view sub;
+    std::string_view dom;
+    bool exclude, include;
+  };
+  // Rows that differ from node-semver 7.8.5 are marked.
+  constexpr row rows[] = {
+    {"~1.2.3", "^1", true, true},
+    {"^1", "~1.2.3", false, false},
+    {"1.x", "<2 || >3", true, true},
+    {"*", "*", true, true},
+    {"*", ">=0.0.0", true, false},
+    {"1.2.3-pre", "1.x", false, true},
+    {"^1.2.3-pre", "^1.0.0-0", false, true},
+    {">=1.0.0-0 <1.0.0", "*", false, true},
+    {">=1 <3", ">=1 <2 || >2 <3", false, false},
+    {">=1", ">=0.5 !=2.0.0", false, false},
+    {">=1 !=2.0.0", ">=0.5", true, true},
+    {">=1", "<5", false, false},
+    {"1.2.3 || 1.2.5", ">=1.2.3 <=1.2.5", true, true},
+    // node-semver: false. dom matches the versions of sub with its two branches together.
+    {">=1 <3", ">=1 <2 || >=2 <3", true, true},
+    // node-semver: false. sub matches no prerelease under the default policy, so 0.0.0 is its lowest version.
+    {"<1", ">=0.0.0", true, false},
+    // node-semver: false. A range that matches nothing is a subset of any range.
+    {"<0.0.0-0", "1.x", true, true},
+    {">2 <1", ">2 <1", true, true},
+    {"1.x", "<0.0.0-0", false, false},
+    // node-semver: true by default. 1.2.3-0 matches sub because a comparator of its tuple has a prerelease.
+    {"1.2.3-0 1.x", "1.2.3", false, false},
+  };
+  for (const auto& r : rows) {
+    CAPTURE(r.sub);
+    CAPTURE(r.dom);
+    const auto sub = range(r.sub);
+    const auto dom = range(r.dom);
+    CHECK(semver::subset(sub, dom) == r.exclude);
+    CHECK(semver::subset(sub, dom, prerelease_policy::include) == r.include);
+  }
+
+  SUBCASE("a default-constructed range is a subset and has none") {
+    const semver::range_set<> empty;
+    const auto any = range("*");
+    for (const auto policy : {prerelease_policy::exclude, prerelease_policy::include}) {
+      CHECK(semver::subset(empty, any, policy));
+      CHECK(semver::subset(empty, empty, policy));
+      CHECK_FALSE(semver::subset(any, empty, policy));
+    }
+  }
+
+  SUBCASE("versions beyond the component types count") {
+    const auto narrow = [](std::string_view text) {
+      const auto rs = semver::try_parse_range<std::uint8_t>(text);
+      REQUIRE(rs);
+      return *rs;
+    };
+    // Only 1.2.256 and above fit, as in intersects.
+    CHECK_FALSE(semver::subset(narrow(">1.2.255 <1.3.0"), narrow("<=1.2.255")));
+    CHECK(semver::subset(narrow(">1.2.255 <1.3.0"), narrow("~1.2")));
+    CHECK_FALSE(semver::subset(narrow("~1.2"), narrow("<=1.2.255")));
+    CHECK_FALSE(semver::subset(narrow(">=255.255.255"), narrow("255.255.255")));
+    CHECK(semver::subset(narrow(">=255.255.255"), narrow(">=255.0.0 !=255.0.1")));
+    // Mixed component types compare by value.
+    CHECK(semver::subset(narrow("~1.2"), range(">=1.2.0 <1.2.4294967295 || ~1.2.4294967295")));
+    CHECK_FALSE(semver::subset(range("~1.2"), narrow("<=1.2.254 || >1.2.255 <1.3.0")));
+  }
+}
+
 TEST_CASE("range utility candidates agree with bounded exhaustive search") {
   const std::vector<std::string_view> range_texts{
     "*", "0", "1", "2", "3", "0.0", "0.1", "1.0", "1.2", "2.0",
@@ -739,6 +912,7 @@ TEST_CASE("range utility candidates agree with bounded exhaustive search") {
     }
     for (std::size_t i = 0; i < ranges.size(); ++i) {
       const auto first = std::find(matches[i].begin(), matches[i].end(), 1);
+      const auto last = std::find(matches[i].rbegin(), matches[i].rend(), 1);
       const auto actual_min = semver::min_version(ranges[i], policy);
 
       CAPTURE(range_texts[i]);
@@ -749,11 +923,28 @@ TEST_CASE("range utility candidates agree with bounded exhaustive search") {
 
       for (std::size_t j = 0; j < ranges.size(); ++j) {
         bool brute_intersects = false;
-        for (std::size_t k = 0; k < versions.size(); ++k)
+        bool brute_subset = true;
+        for (std::size_t k = 0; k < versions.size(); ++k) {
           brute_intersects = brute_intersects || (matches[i][k] && matches[j][k]);
+          brute_subset = brute_subset && !(matches[i][k] && !matches[j][k]);
+        }
 
         CAPTURE(range_texts[j]);
         CHECK(semver::intersects(ranges[i], ranges[j], policy) == brute_intersects);
+        CHECK(semver::subset(ranges[i], ranges[j], policy) == brute_subset);
+      }
+
+      // Versions stay below 6.6.6, so a range without an upper bound admits one above. Every second one, for speed.
+      for (std::size_t k = 0; k < versions.size(); ++k) {
+        const auto& version = versions[k];
+        if (version.major() > 4)
+          break;
+        if (version.minor() > 4 || version.patch() > 4 || k % 2 != 0)
+          continue;
+        CAPTURE(version);
+        const auto any = first != matches[i].end();
+        CHECK(semver::gtr(version, ranges[i], policy) == (any && versions[versions.size() - 1 - static_cast<std::size_t>(last - matches[i].rbegin())] < version));
+        CHECK(semver::ltr(version, ranges[i], policy) == (any && version < versions[static_cast<std::size_t>(first - matches[i].begin())]));
       }
     }
   }
@@ -764,6 +955,7 @@ static_assert(noexcept(std::declval<const semver::range_set<>&>().contains(
 // libc++ does not declare string_view(const char*) noexcept, so the checks pass a string_view.
 static_assert(noexcept(semver::satisfies(std::declval<const semver::version<std::uint8_t>&>(), std::string_view{})));
 static_assert(noexcept(semver::diagnose_range(std::string_view{})));
+static_assert(noexcept(semver::valid_range(std::string_view{})));
 
 namespace {
 
