@@ -3,7 +3,7 @@
 [![Conan package](https://img.shields.io/badge/Conan-package-blueviolet)](https://conan.io/center/recipes/neargye-semver)
 [![License](https://img.shields.io/github/license/Neargye/semver.svg)](LICENSE)
 
-Header-only C++17 library for [Semantic Versioning 2.0.0](https://semver.org). Parse, validate, compare, format, and increment versions, or match them against version ranges. No dependencies.
+Header-only C++17 library for [Semantic Versioning 2.0.0](https://semver.org). Parse, compare, format, and increment versions, and match them against npm-style ranges. No dependencies.
 
 ```cpp
 #include <cassert>
@@ -14,48 +14,80 @@ int main() {
   assert(version.major() == 1);
 
   const auto range = semver::try_parse_range("^1.2");
-  if (!range)
-    return 1;
-
-  assert(range->contains(version));
+  assert(range && range->contains(version));
 }
+```
+
+Read versions that are not strict SemVer:
+
+```cpp
+const auto tag = semver::clean("v1.2.3\n");  // 1.2.3
+const auto partial = semver::coerce("1.2");  // 1.2.0
+const auto found = semver::coerce("refs/tags/v1.2.3", semver::coerce_mode::search); // 1.2.3
+```
+
+Explain an error in a range from a user or a configuration file:
+
+```cpp
+const auto error = semver::diagnose_range(">=1.2 <2.x.1");
+// error.position, error.message(), error.hint_message()
 ```
 
 ## Features
 
-- SemVer 2.0.0 parsing and validation with configurable input limits.
-- Configurable unsigned component types; `version<>` uses `std::uint32_t`.
-- Compare versions and match ranges across different component types.
-- Wildcard, partial, comparator, tilde (`~`), and caret (`^`) ranges. Combine constraints with spaces (AND) or `||` (OR).
-- Range matching, intersection checks, and minimum-version queries.
-- `from_chars`/`to_chars`, streams, `std::hash`, and optional `std::format` support.
-- Compile-time parsing where the compiler and standard library support it.
+- Strict SemVer 2.0.0 parsing with an input limit, plus `clean` and `coerce` for tags and partial versions.
+- Ranges such as `^1.2`, `1.x`, `1.2 - 2.3`, and `>=1.2 <2 || 3.x`, with the matching rules of node-semver.
+- Range queries: lowest matching version, overlap, subset, and whether a version lies above or below a range.
+- Position, reason, and hint for invalid text.
+- Component types of your choice.
+- `from_chars`, `to_chars`, streams, `std::hash`, and `std::format` where available.
 
-See the [API reference](doc/reference.md) and [limitations](doc/limitations.md).
+## Documentation
+
+| Document | Contents |
+| --- | --- |
+| [Reference](doc/reference.md) | the whole API with examples |
+| [Limitations](doc/limitations.md) | limits, exceptions, compatibility, range grammar, `constexpr` support |
+| [Migration](doc/migration.md) | upgrading from 0.3.x, 1.0.0-rc, and 1.0.x |
+| [Examples](example/) | basic use, ranges, and diagnostics |
+| [Changelog](CHANGELOG.md) | changes in each release |
 
 ## Integration
 
-Copy [`semver.hpp`](include/semver.hpp), or use a package manager:
+Copy [`semver.hpp`](include/semver.hpp) into your include path, or use a package. Replace `vx.y.z` with a release tag and `x.y.z` with its version.
 
 - **vcpkg:** `neargye-semver`
 - **Conan:** `neargye-semver/x.y.z`
-- **CPM:** `CPMAddPackage(GITHUB_REPOSITORY Neargye/semver GIT_TAG x.y.z)`
-- **CMake package:**
+- **CPM:** `CPMAddPackage(GITHUB_REPOSITORY Neargye/semver GIT_TAG vx.y.z)`
+- **CMake package** (CMake 3.15 or newer):
 
   ```cmake
-  find_package(semver CONFIG REQUIRED)
+  find_package(semver 1 CONFIG REQUIRED)
   target_link_libraries(your_target PRIVATE semver::semver)
   ```
 
-More examples are available in [`example/`](example/).
+- **CMake subproject:** `add_subdirectory(semver)` or `FetchContent` gives the same `semver::semver` target.
+
+  ```cmake
+  include(FetchContent)
+  FetchContent_Declare(semver GIT_REPOSITORY https://github.com/Neargye/semver.git GIT_TAG vx.y.z)
+  FetchContent_MakeAvailable(semver)
+  target_link_libraries(your_target PRIVATE semver::semver)
+  ```
+
+To install from a checkout:
+
+```sh
+cmake -S . -B build
+cmake --install build --prefix <dir>
+```
+
+`SEMVER_OPT_BUILD_TESTS`, `SEMVER_OPT_BUILD_EXAMPLES`, and `SEMVER_OPT_INSTALL` are `ON` in a top-level build and `OFF` in a subproject.
 
 ## Compiler compatibility
 
-semver requires C++17 or newer and supports:
+C++17 with GCC 9, Clang 9, Visual Studio 2019, Xcode 16, or newer.
 
-- Clang/LLVM >= 6
-- Apple Clang >= 10
-- GCC >= 7
-- Visual Studio >= 2019
+Compile-time parsing needs C++20 and standard library support. See [`constexpr` support](doc/limitations.md#constexpr-support).
 
 ## [MIT License](LICENSE)
