@@ -205,6 +205,10 @@ TEST_CASE("try_make reports invalid components without throwing") {
   CHECK_FALSE(semver::try_make<std::uint8_t>(0, 0, 256));
   CHECK_FALSE(semver::try_make(-1, 2, 3));
   CHECK_FALSE(semver::try_make(1, std::int64_t{-1}, 3));
+  // A negative value stays invalid where every converted value fits.
+  CHECK_FALSE(semver::try_make<std::uint64_t>(-1, 2, 3));
+  CHECK_FALSE(semver::try_make<std::uint64_t>(1, -1, 3));
+  CHECK_FALSE(semver::try_make<std::uint64_t>(1, 2, -1));
   CHECK_FALSE(semver::try_make(std::numeric_limits<std::uint64_t>::max(), 2, 3));
   CHECK(semver::try_make<std::uint64_t>(std::numeric_limits<std::uint64_t>::max(), 2, 3));
   CHECK(semver::try_make<std::uint8_t, std::uint32_t>(255, 4294967295u, 255));

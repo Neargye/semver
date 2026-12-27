@@ -36,7 +36,7 @@ const auto error = semver::diagnose_range(">=1.2 <2.x.1");
 ## Features
 
 - Strict SemVer 2.0.0 parsing with an input limit, plus `clean` and `coerce` for tags and partial versions.
-- Ranges such as `^1.2`, `1.x`, `1.2 - 2.3`, and `>=1.2 <2 || 3.x`, with the matching rules of node-semver.
+- Ranges such as `^1.2`, `1.x`, `1.2 - 2.3`, and `>=1.2 <2 || 3.x`, matched as in node-semver except for the [documented differences](doc/reference.md#differences-from-node-semver).
 - Range queries: lowest matching version, overlap, subset, and whether a version lies above or below a range.
 - Position, reason, and hint for invalid text.
 - Component types of your choice.

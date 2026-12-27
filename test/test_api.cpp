@@ -3,10 +3,17 @@
 // Copyright (c) 2018 - 2026 Daniil Goncharov <neargye@gmail.com>.
 
 #include <doctest.h>
+#include <algorithm>
+#include <array>
+#include <functional>
+#include <iterator>
 #include <limits>
+#include <optional>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <vector>
 #include <semver.hpp>
 
 using namespace semver;
@@ -21,10 +28,34 @@ static_assert(to_chars_result{nullptr, std::errc{}});
 static_assert(!to_chars_result{nullptr, std::errc::value_too_large});
 static_assert(noexcept(bool(from_chars_result{})));
 static_assert(noexcept(bool(to_chars_result{})));
-// libc++ does not declare string_view(const char*) noexcept, so the checks pass a string_view.
-static_assert(noexcept(valid(std::string_view{})));
-static_assert(noexcept(valid<std::uint8_t>(std::string_view{})));
+// libc++ does not declare string_view(const char*) noexcept, so the check passes a string_view.
 static_assert(noexcept(diagnose(std::string_view{})));
+// noexcept is part of a function type: adding it breaks explicit specializations and assignments to a deduced pointer.
+static_assert(std::is_same_v<decltype(&valid<>), bool (*)(std::string_view)>);
+static_assert(!noexcept(satisfies(version<>{}, std::string_view{})));
+
+TEST_CASE("names of 1.0.x functions still work without a target type") {
+  const std::array<std::string_view, 3> texts{"1.2", "v3", "x"};
+  std::vector<std::optional<version<>>> out;
+  std::transform(texts.begin(), texts.end(), std::back_inserter(out), coerce<>);
+  REQUIRE(out.size() == 3);
+  CHECK(out[0] == version<>{1, 2, 0});
+  CHECK(out[1] == version<>{3, 0, 0});
+  CHECK_FALSE(out[2]);
+  const std::function<std::optional<version<>>(std::string_view)> by_function = coerce<>;
+  CHECK(by_function("1.2") == version<>{1, 2, 0});
+
+  using u32 = std::uint32_t;
+  const auto print = &to_chars<u32, u32, u32>;
+  char buffer[16];
+  CHECK(std::string_view(buffer, static_cast<std::size_t>(print(buffer, buffer + 16, version<>{1, 2, 3}).ptr - buffer)) == "1.2.3");
+  CHECK(std::string_view(buffer, static_cast<std::size_t>(to_chars<u32, u32, u32>(buffer, buffer + 16, {4, 5, 6}).ptr - buffer)) == "4.5.6");
+
+  const auto stream = &semver::operator<< <std::char_traits<char>, u32, u32, u32>;
+  std::ostringstream os;
+  stream(os, version<>{1, 2, 3});
+  CHECK(os.str() == "1.2.3");
+}
 
 TEST_CASE("full parse and format results convert to bool explicitly") {
   version<> v;

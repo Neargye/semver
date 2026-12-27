@@ -3,6 +3,7 @@
 // Copyright (c) 2018 - 2026 Daniil Goncharov <neargye@gmail.com>.
 
 #include <doctest.h>
+#include <array>
 #include <cstdint>
 #include <string_view>
 #include <semver.hpp>
@@ -31,10 +32,20 @@ static_assert(satisfies(version<>{1, 2, 9}, "~>1.2 || =3 - =4") && !satisfies(ve
 static_assert(satisfies(version<>{1, 2, 3}, ">=v1.2.3+build <v2") && !satisfies(version<>{1, 2, 3}, "1.2+build"));
 static_assert(satisfies(version<>{1, 2, 3, "b"}, "<2 >=1.2.3-a") && !satisfies(version<>{1, 2, 3}, "1.2.3 || x.y"));
 static_assert(satisfies(version<std::uint8_t>{1, 2, 3}, "1.2.3 || 255.255.255") && !satisfies(version<std::uint8_t>{1, 2, 3}, "1.2.3 || 256"));
+static_assert([] {
+  const std::array<version<>, 3> versions{version<>{1, 2, 3}, version<>{1, 5, 0}, version<>{2, 0, 0}};
+  const auto range = *try_parse_range("^1");
+  return max_satisfying(versions.begin(), versions.end(), range) == versions.begin() + 1 &&
+         min_satisfying(versions.begin(), versions.end(), range) == versions.begin();
+}());
 #elif SEMVER_HAS_CONSTEXPR_CORE && defined(_MSC_VER) && _MSC_VER < 1930 && !defined(__clang__) && defined(__cpp_lib_optional) && \
     __cpp_lib_optional >= 202106L && defined(__cpp_lib_constexpr_vector) && __cpp_lib_constexpr_vector >= 201907L
 // MSVC 2019 has the range functions constexpr with SEMVER_HAS_CONSTEXPR_RANGES 0: rejecting invalid text evaluates, as in 1.0.x.
 static_assert(!satisfies(version<>{1, 2, 3}, "?") && !try_parse_range("?"));
+#elif SEMVER_HAS_CONSTEXPR_CORE && defined(__clang__) && defined(_MSVC_STL_VERSION) && defined(__cpp_lib_constexpr_vector) && __cpp_lib_constexpr_vector >= 201907L
+// clang-cl evaluates the range functions without std::optional, as in 1.0.x.
+static_assert(satisfies(version<>{1, 2, 3}, "*") && satisfies(version<>{1, 2, 3}, "^1.2 || 3 - 4") && !satisfies(version<>{1, 2, 3}, "?"));
+static_assert(!range_set<>{}.contains(version<>{1, 2, 3}));
 #endif
 
 #if SEMVER_HAS_CONSTEXPR_RANGES || (SEMVER_HAS_CONSTEXPR_OPTIONAL && defined(_GLIBCXX_DEBUG))

@@ -953,7 +953,6 @@ TEST_CASE("range utility candidates agree with bounded exhaustive search") {
 static_assert(noexcept(std::declval<const semver::range_set<>&>().contains(
   std::declval<const semver::version<std::uint64_t>&>())));
 // libc++ does not declare string_view(const char*) noexcept, so the checks pass a string_view.
-static_assert(noexcept(semver::satisfies(std::declval<const semver::version<std::uint8_t>&>(), std::string_view{})));
 static_assert(noexcept(semver::diagnose_range(std::string_view{})));
 static_assert(noexcept(semver::valid_range(std::string_view{})));
 

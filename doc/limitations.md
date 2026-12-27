@@ -127,4 +127,4 @@ A flag is `0` in these configurations, although the language supports the featur
 | Visual Studio 2019, clang-cl, a standard library without `constexpr` `std::optional` | `OPTIONAL`, `RANGES` |
 | libstdc++ before 14 with `_GLIBCXX_DEBUG` | `RANGES` |
 
-Visual Studio 2019 and libstdc++ debug mode keep these functions declared `constexpr`, so your own `constexpr` function that calls them still compiles.
+Visual Studio 2019, clang-cl, and libstdc++ debug mode keep these functions declared `constexpr`, so your own `constexpr` function that calls them still compiles.

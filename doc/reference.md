@@ -149,7 +149,7 @@ from_chars_result parse(std::string_view input, version<...>& output);
 from_chars_result from_chars(const char* first, const char* last, version<...>& output);
 std::optional<version<I1, I2, I3>> try_parse(std::string_view input);
 version<I1, I2, I3> from_string(std::string_view input);
-bool valid<I1, I2, I3>(std::string_view input) noexcept;
+bool valid<I1, I2, I3>(std::string_view input);
 ```
 
 `parse`, `try_parse`, `from_string`, and `valid` need the whole input to be a bare version. Use [`clean`](#cleaning-and-coercion) for a leading `v` or outer whitespace. `from_string` throws `std::system_error`, with a message such as `semver: invalid version "v1.2.3" at 0: invalid character (semver::clean accepts it)`.
@@ -318,7 +318,7 @@ The text parses back to the same range with the same types, unless it exceeds `m
 ### Range utilities
 
 ```cpp
-bool satisfies(const version<...>& value, std::string_view range, prerelease_policy policy = prerelease_policy::exclude) noexcept;
+bool satisfies(const version<...>& value, std::string_view range, prerelease_policy policy = prerelease_policy::exclude);
 
 // each also takes prerelease_policy policy = prerelease_policy::exclude as the last argument
 ForwardIt min_satisfying(ForwardIt first, ForwardIt last, const range_set<...>& range);
@@ -376,7 +376,7 @@ static_assert("1.2.3-alpha"_semver < "1.2.3"_semver);
 #endif
 ```
 
-The literal exists only where `SEMVER_HAS_CONSTEVAL_LITERAL` is `1`, and gives a `version<>` in constant evaluation. An invalid literal is a compile error.
+The literal exists only where `SEMVER_HAS_CONSTEVAL_LITERAL` is `1`, and gives a `version<>` in constant evaluation. An invalid literal is a compile error. With libstdc++ a literal cannot initialize a local variable: use it directly in an expression, as above.
 
 ## Constants and feature flags
 

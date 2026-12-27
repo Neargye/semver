@@ -32,6 +32,13 @@ static_assert([] {
   const auto result = from_chars(text.data(), text.data() + text.size(), w);
   return result && w.minor() == 2 && w.prerelease_tag() == "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" && w.build_metadata().empty();
 }());
+// Functions of version that no other file here evaluates.
+static_assert([] {
+  const version<> a{1, 2, 3, "rc.1", "a"}, b{1, 2, 3, "rc.2", "b"};
+  return a != b && a < b && a <= b && b > a && b >= a && compare(a, b) == -1 && compare_with_build(a, b) == -1 &&
+         a.has_build_metadata() && a.bump_major() == from_string("2.0.0") && !a.without_prerelease().is_prerelease() &&
+         !a.without_build_metadata().has_build_metadata();
+}());
 #endif
 
 TEST_CASE("constexpr first use: parse and from_chars") {

@@ -4,8 +4,6 @@ From 1.0.0 or 1.0.1, start with [1.1.0](#upgrading-to-110). From an older releas
 
 ## Upgrading to 1.1.0
 
-Code that uses the documented API compiles without changes, and calls that succeeded before give the same results.
-
 1. Rebuild everything that includes `semver.hpp`, including static libraries. A program that [mixes versions of the header](limitations.md#mixing-header-versions) links but can crash.
 2. If you store or accept range strings, read [new input that is valid](#new-input-that-is-valid).
 
@@ -19,14 +17,14 @@ Minimum toolchains are now GCC 9, Clang 9, Visual Studio 2019, and Xcode 16. Old
 ### Other changes
 
 - **`intersects`** also finds overlaps above the largest stored patch: with `std::uint8_t`, `>2.2.255` and `~2.2.0` intersect at `2.2.256`.
-- **Error codes** of invalid ranges can differ. `>4294967295` now gives `result_out_of_range`.
+- **Error codes and positions** of invalid ranges can differ. `>4294967295` now gives `result_out_of_range`.
 - **Exception messages** have changed. Compare `code()`, or call `diagnose`.
 - **`std::hash`** values change for components narrower than 64 bits on MSVC and on 32-bit targets with libc++. Recompute stored hashes.
 - **`SEMVER_THROW` and `SEMVER_NOEXCEPTION`** from 0.3.x were ignored by 1.0.x and take effect again. See [exceptions](limitations.md#exceptions).
 - **`SEMVER_HAS_CONSTEXPR`** now equals `SEMVER_HAS_CONSTEXPR_RANGES`, so it is `0` where ranges cannot be evaluated at compile time. Use `SEMVER_HAS_CONSTEXPR_CORE` for parsing and comparison.
-- **The address of `coerce`, `to_chars`, or `operator<<`** needs a target type, because these names are now overloaded. Use a lambda.
-- **`valid` and `satisfies(version, text)` are `noexcept`.** Only code that matches their exact function type needs a change.
 - **New functions `gtr`, `ltr`, and `subset`.** An unqualified call to your own function with one of these names can select the library function or become ambiguous. Add your namespace to such calls.
+- **`using namespace semver`** also brings in the new names, such as `diagnose`, `parse_error`, and `valid_range`. Qualify your own names that now clash.
+- **`range_set` can be printed.** Remove your own `std::formatter<semver::range_set<A, B, C>>`, which is now a redefinition in C++20.
 
 ## Upgrading to 1.0.0 from 1.0.0-rc
 

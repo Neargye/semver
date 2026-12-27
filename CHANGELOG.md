@@ -2,7 +2,7 @@
 
 ## 1.1.0
 
-The API of 1.0.x keeps working. Rebuild every file and static library that includes `semver.hpp`, and see the [migration guide](doc/migration.md#upgrading-to-110) for the details.
+See the [migration guide](doc/migration.md#upgrading-to-110) for changes that can affect your code.
 
 ### Added
 
@@ -17,6 +17,7 @@ The API of 1.0.x keeps working. Rebuild every file and static library that inclu
 
 - `clean` and `coerce` skip all ASCII whitespace, not only spaces.
 - `from_string` errors show the input, the position, and the reason.
+- `std::hash` values for components narrower than 64 bits on MSVC and on 32-bit targets with libc++.
 - Minimum compilers are GCC 9, Clang 9, Visual Studio 2019, and Xcode 16.
 
 ### Fixed

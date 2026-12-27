@@ -69,13 +69,27 @@ int main() {
   std::fflush(stdout);
   semver_test_expect_error = 1;
 #if defined(SEMVER_TEST_THROWING_HOOK)
-  try {
-    (void)semver::from_string("1.2.x");
-  } catch (const semver_test_error& e) {
-    return std::strcmp(e.msg, "semver: invalid version") == 0 ? 0 : 3;
-  }
+  // Every group of throwing functions reports through the hook.
+  const auto reports = [](auto call, const char* expected) {
+    try {
+      call();
+    } catch (const semver_test_error& e) {
+      return std::strcmp(e.msg, expected) == 0;
+    }
+    return false;
+  };
+  using small = semver::version<std::uint8_t>;
+  return reports([] { (void)semver::from_string("1.2.x"); }, "semver: invalid version") &&
+         reports([] { (void)small{256, 0, 0}; }, "semver: major out of range") &&
+         reports([] { (void)small{0, 256, 0}; }, "semver: minor out of range") &&
+         reports([] { (void)small{0, 0, 256}; }, "semver: patch out of range") &&
+         reports([] { (void)small{1, 2, 3, "01"}; }, "semver: invalid prerelease identifier") &&
+         reports([] { (void)small{1, 2, 3, "", "a+b"}; }, "semver: invalid build metadata") &&
+         reports([] { (void)small{255, 0, 0}.bump_major(); }, "semver: bump_major overflow") &&
+         reports([] { (void)small{0, 255, 0}.bump_minor(); }, "semver: bump_minor overflow") &&
+         reports([] { (void)small{0, 0, 255}.bump_patch(); }, "semver: bump_patch overflow") ? 0 : 3;
 #else
   (void)semver::from_string("1.2.x");
-#endif
   return 2;
+#endif
 }
